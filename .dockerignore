@@ -1,0 +1,12 @@
+# Keep the product build context (compose.yaml builds from the repo root)
+# small and secret-free; nothing here is COPY'd into the image
+.venv/
+.idea/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+__pycache__/
+.coverage
+.env
+docker/
+tests/

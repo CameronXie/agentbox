@@ -1,0 +1,17 @@
+services:
+  agentbox:
+    build:
+      context: .
+      args:
+        OPENCODE_VERSION: ${OPENCODE_VERSION:-latest}
+    image: ${AGENTBOX_IMAGE:-agentbox:latest}
+    hostname: agentbox
+    init: true
+    stdin_open: true
+    tty: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    working_dir: /work
+    command: ["sleep", "infinity"]

@@ -1,0 +1,111 @@
+# Harness-neutral policy: what agents may do, independent of which harness
+# enforces it. Each harness profile (harness/<name>/) translates these rules
+# into its native config format. Tool names are generic; effects are the
+# universal allow/ask/deny model.
+#
+# rules: the default posture (harness may allow projects to override)
+# deny:  the unoverridable floor (no harness, project, or user approval can
+#        loosen these)
+#
+# References for the pattern sets:
+# - opencode matcher semantics (the floor is emitted as opencode policies):
+#   https://opencode.ai/docs/permissions/ — 'A shell pattern ending in " *"
+#   also matches the command without arguments', so 'sudo *' covers bare
+#   'sudo' and no bare-form duplicates are needed
+# - Claude Code permissions (read-only allowlist + canonical deny patterns):
+#   https://code.claude.com/docs/en/permissions
+# - GTFOBins (taxonomy of escape-capable binaries; why blocklists are always
+#   incomplete): https://gtfobins.org/
+
+rules:
+  - {tool: read,     effect: allow, pattern: "*"}
+  - {tool: glob,     effect: allow, pattern: "*"}
+  - {tool: grep,     effect: allow, pattern: "*"}
+  - {tool: skill,    effect: allow, pattern: "*"}
+  - {tool: edit,     effect: ask,   pattern: "*"}
+  - {tool: shell,    effect: ask,   pattern: "*"}
+  - {tool: webfetch, effect: ask,   pattern: "*"}
+
+  # secret-bearing env files ask first — mirrors the harness's own default
+  # base policy (opencode ships read .env/.env.* ask, .env.example allow)
+  - {tool: read,     effect: ask,   pattern: "*.env"}
+  - {tool: read,     effect: ask,   pattern: "*.env.*"}
+  - {tool: read,     effect: allow, pattern: "*.env.example"}
+
+  # common read-only shell commands (Claude Code's read-only set is the
+  # reference; find is deliberately excluded — opencode has no find-action
+  # awareness, so 'find -delete'/'find -exec' would ride an allow)
+  - {tool: shell,    effect: allow, pattern: "ls"}
+  - {tool: shell,    effect: allow, pattern: "ls *"}
+  - {tool: shell,    effect: allow, pattern: "cat *"}
+  - {tool: shell,    effect: allow, pattern: "grep *"}
+  - {tool: shell,    effect: allow, pattern: "rg *"}
+  - {tool: shell,    effect: allow, pattern: "which *"}
+  - {tool: shell,    effect: allow, pattern: "pwd"}
+  - {tool: shell,    effect: allow, pattern: "echo *"}
+  - {tool: shell,    effect: allow, pattern: "head *"}
+  - {tool: shell,    effect: allow, pattern: "tail *"}
+  - {tool: shell,    effect: allow, pattern: "wc *"}
+  - {tool: shell,    effect: allow, pattern: "tree *"}
+  - {tool: shell,    effect: allow, pattern: "diff *"}
+  - {tool: shell,    effect: allow, pattern: "stat *"}
+  - {tool: shell,    effect: allow, pattern: "du *"}
+  - {tool: shell,    effect: allow, pattern: "git status *"}
+  - {tool: shell,    effect: allow, pattern: "git diff *"}
+  - {tool: shell,    effect: allow, pattern: "git log *"}
+  - {tool: shell,    effect: allow, pattern: "git show *"}
+
+# The floor is a high-signal tripwire, not a sandbox guarantee (both harness
+# docs say the same about their matchers): interpreter wrappers (bash -c,
+# sh -c, eval, python -c) are deliberately NOT denied — their payloads are
+# invisible to pattern matching and any one of them bypasses a
+# wrapper-specific deny. The container (non-root, cap_drop ALL, no docker
+# socket) is the real boundary; these patterns catch the obvious footguns
+# only. No bare-form entries: patterns ending in " *" already match the bare
+# command (opencode matching semantics).
+deny:
+  # destructive filesystem use
+  - {tool: shell, pattern: "rm -rf *"}
+  - {tool: shell, pattern: "rm -fr *"}
+  - {tool: shell, pattern: "chmod 777 *"}
+  - {tool: shell, pattern: "chmod -R 777 *"}
+
+  # privilege escalation
+  - {tool: shell, pattern: "sudo *"}
+  - {tool: shell, pattern: "su *"}
+
+  # container escapes and sibling runtimes
+  - {tool: shell, pattern: "docker *"}
+  - {tool: shell, pattern: "podman *"}
+  - {tool: shell, pattern: "nerdctl *"}
+  - {tool: shell, pattern: "kubectl *"}
+  - {tool: shell, pattern: "nsenter *"}
+  - {tool: shell, pattern: "unshare *"}
+  - {tool: shell, pattern: "chroot *"}
+
+  # pipe-to-interpreter installs (bare and arg forms; a trailing 'sh*' glob
+  # would also catch harmless recipients like sha256sum)
+  - {tool: shell, pattern: "curl * | sh"}
+  - {tool: shell, pattern: "curl * | sh *"}
+  - {tool: shell, pattern: "curl * | bash"}
+  - {tool: shell, pattern: "curl * | bash *"}
+  - {tool: shell, pattern: "curl * | zsh"}
+  - {tool: shell, pattern: "curl * | zsh *"}
+  - {tool: shell, pattern: "curl * | python"}
+  - {tool: shell, pattern: "curl * | python *"}
+  - {tool: shell, pattern: "curl * | python3"}
+  - {tool: shell, pattern: "curl * | python3 *"}
+  - {tool: shell, pattern: "curl * | perl"}
+  - {tool: shell, pattern: "curl * | perl *"}
+  - {tool: shell, pattern: "wget * | sh"}
+  - {tool: shell, pattern: "wget * | sh *"}
+  - {tool: shell, pattern: "wget * | bash"}
+  - {tool: shell, pattern: "wget * | bash *"}
+  - {tool: shell, pattern: "wget * | zsh"}
+  - {tool: shell, pattern: "wget * | zsh *"}
+  - {tool: shell, pattern: "wget * | python"}
+  - {tool: shell, pattern: "wget * | python *"}
+  - {tool: shell, pattern: "wget * | python3"}
+  - {tool: shell, pattern: "wget * | python3 *"}
+  - {tool: shell, pattern: "wget * | perl"}
+  - {tool: shell, pattern: "wget * | perl *"}

@@ -1,0 +1,63 @@
+[project]
+name = "agentbox"
+version = "0.1.0"
+description = "Secure, reusable sandbox for AI coding agents"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+agentbox = "agentbox.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.17.3",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["agentbox"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = [
+    "E", "F", "I", "UP", "B", "SIM", "C901", "RET", "C4", "PERF",
+    "D1",                                        # docstring presence: modules and classes
+    "ANN",                                       # type hints on parameters
+    "ERA",                                       # no commented-out code
+    "FIX",                                       # no TODO/FIXME/HACK comments
+    "T201",                                      # print lives at the edge (per-file-ignores)
+    "SLF",                                       # private names — one sanctioned site
+    "PLE", "PLW",
+    "PLR0911", "PLR0912", "PLR0913", "PLR0915",  # complexity, granular
+]
+ignore = [
+    "ANN401",                                    # Any is acceptable in the few generic hints
+    "ANN204",                                    # __init__ returns are ceremony; parameters are the rule
+    "PLR2004",                                   # safe_purge_root's depth literal reads fine
+    "PLW1510",                                   # the adapter propagates return codes; check= would fight it
+    "D102", "D103", "D105", "D106", "D107",      # docstrings: non-obvious functions only (house rule)
+]
+
+[tool.ruff.lint.per-file-ignores]
+"agentbox/commands/**" = ["T201"]              # handlers print at the edge
+"agentbox/commands/__init__.py" = ["SLF001"]   # the sanctioned SubParsers alias
+"agentbox/cli.py" = ["T201"]
+"tests/**" = ["T201", "ANN", "PLR0913", "D", "SLF001"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.coverage.report]
+fail_under = 98
+
+[tool.pytest.ini_options]
+testpaths = ["tests/unit"]

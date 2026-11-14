@@ -1,0 +1,29 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: lint + unit + dockerless acceptance
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync
+      - run: make lint test-unit test-acceptance-core test-acceptance-utilities
+
+  acceptance-docker:
+    name: docker acceptance loop
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # the runner's own docker daemon — together with the test job this is
+      # exactly `make test`, so CI and the local gate cannot drift apart
+      - run: make test-acceptance-docker

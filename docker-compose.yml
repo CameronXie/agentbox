@@ -1,0 +1,25 @@
+services:
+  dev:
+    container_name: agentbox_dev
+    build:
+      context: docker/dev
+    platform: linux/amd64
+    # dockerd runs inside this container (not a sidecar): acceptance tests
+    # bind-mount $TMP paths, so the daemon must share this mount namespace
+    privileged: true
+    # cgroup v2 hosts (e.g. Docker Desktop) need the host cgroup namespace
+    # for nested containers to start
+    cgroup: host
+    volumes:
+      - '.:/usr/code'
+      # image cache survives container rebuilds; vfs because nested overlay2
+      # is unreliable across host filesystems
+      - 'dind-storage:/var/lib/docker'
+    working_dir: '/usr/code'
+    command: [ '/bin/sh', '-c', 'dockerd --storage-driver=vfs > /var/log/dockerd.log 2>&1 & sleep infinity' ]
+    env_file:
+      - .env
+    restart: always
+
+volumes:
+  dind-storage:
