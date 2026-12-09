@@ -2,8 +2,10 @@ import runpy
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from helpers import FakeDocker
 
 from agentbox import __version__, python_supported
 from agentbox.cli import main
@@ -71,21 +73,71 @@ def test_error_boundary_prefixes_and_exits_1(env, tmp_path, capsys):
     assert capsys.readouterr().err.startswith("agentbox:")
 
 
+def test_os_error_is_reported_not_a_traceback(env, capsys):
+    """An unreadable state file is a user-facing failure."""
+    Paths.from_env().config_home.mkdir(parents=True, exist_ok=True)
+    Paths.from_env().registry.mkdir()  # a directory where the file should be
+    assert main(["ls", "--projects"]) == 1
+    captured = capsys.readouterr()
+    assert captured.err.startswith("agentbox:")
+    assert "Traceback" not in captured.err
+
+
+def test_os_error_before_any_handler_is_reported_not_a_traceback(env, capsys):
+    """The boundary starts at the first state read, not inside a handler."""
+    (Paths.from_env().config_home / "config.yaml").mkdir(parents=True)  # a directory where the file should be
+    assert main(["ls", "--projects"]) == 1
+    captured = capsys.readouterr()
+    assert captured.err.startswith("agentbox:")
+    assert "Traceback" not in captured.err
+
+
+def test_non_utf8_state_file_is_reported_not_a_traceback(env, capsys):
+    registry = Paths.from_env().registry
+    registry.parent.mkdir(parents=True)
+    registry.write_bytes(b"a: /tmp/caf\xe9\n")
+    assert main(["ls", "--projects"]) == 1
+    captured = capsys.readouterr()
+    assert captured.err.startswith("agentbox:")
+    assert "not UTF-8" in captured.err
+
+
+def test_interrupt_exits_quietly(env, monkeypatch, capsys):
+    def interrupted(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("agentbox.commands.instance.cmd_ls", interrupted)
+    assert main(["ls"]) == 130
+    assert capsys.readouterr().err == ""
+
+
+@pytest.fixture
+def no_tty(monkeypatch):
+    """Neither stream is a terminal, whatever machine runs pytest: `in`
+    allocates a pty only when both are."""
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: False))
+    monkeypatch.setattr(sys, "stdout", SimpleNamespace(isatty=lambda: False))
+
+
+@pytest.mark.parametrize("command", ["in", "exec"])
+def test_everything_after_dash_dash_reaches_docker_exec_literally(env, no_tty, command):
+    (Paths.from_env().instances / "a").mkdir(parents=True)
+    docker = FakeDocker()
+    docker.running.add("a")
+    argv = [command, "a", "--", "echo", "--not-a-flag", "two words"]
+    assert main(argv, docker=docker) == 0
+    assert docker.last("exec") == ["exec", "-i", "agentbox-a", "echo", "--not-a-flag", "two words"]
+
+
+def test_in_refuses_a_box_that_is_not_running(env, no_tty, capsys):
+    (Paths.from_env().instances / "a").mkdir(parents=True)
+    assert main(["in", "a", "--", "echo", "ok"], docker=FakeDocker()) == 1
+    assert "not running" in capsys.readouterr().err
+
+
 def test_main_ensures_state_dirs(env, tmp_path):
     main(["add", str(tmp_path / "nope")])
     assert Paths.from_env().config_home.is_dir()
-
-
-def test_dash_dash_args_reach_in_literally(env, capsys):
-    (Paths.from_env().instances / "a").mkdir(parents=True)
-    assert main(["in", "a", "--", "echo", "ok"]) == 1
-    assert "not running" in capsys.readouterr().err
-
-
-def test_exec_alias_dispatches_like_in(env, capsys):
-    (Paths.from_env().instances / "a").mkdir(parents=True)
-    assert main(["exec", "a", "--", "echo", "ok"]) == 1
-    assert "not running" in capsys.readouterr().err
 
 
 def test_run_module_entry(monkeypatch, env, capsys):

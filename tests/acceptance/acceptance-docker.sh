@@ -14,12 +14,25 @@ t_running() { if running "$2"; then ok "$1"; else no "$1"; status_note "$2"; fi;
 t_not_running() { if running "$2"; then no "$1"; status_note "$2"; else ok "$1"; fi; }
 
 command -v docker >/dev/null 2>&1 || { echo "agentbox: docker is required for this script"; exit 1; }
+# the loop drives instances named a, a-b, combo and proj. A box of one of
+# those names already on the daemon — another loop still running, or a real
+# instance — would be recreated and destroyed under its owner's feet, and
+# every check after it would fail for that reason alone
+busy="$(docker ps -a --filter 'name=^agentbox-(a|a-b|combo|proj)$' --format '{{.Names}}' | tr '\n' ' ')"
+if [ -n "$busy" ]; then
+  rm -rf "$TMP"  # setup already made it; a refused start must not leave it behind
+  echo "agentbox: boxes the loop needs to create already exist ($busy)— another acceptance run still going, or a real instance: stop or destroy them first" >&2
+  exit 1
+fi
 
 echo "acceptance (docker, full loop)"
 
 mkdir -p "$TMP/pa" "$TMP/pb"
 t "setup add a" "$AB" add "$TMP/pa" --name a
 t "setup add b" "$AB" add "$TMP/pb" --name b
+# always test the image built from this tree: compose reuses an existing tag,
+# which would quietly validate a stale image after a Dockerfile change
+t "setup image built from this tree" "$AB" update
 
 t "10 up a" "$AB" up a
 t_running "10 container agentbox-a running" agentbox-a
@@ -39,6 +52,53 @@ for f in "$ROOT"/commands/*.md; do
   [ -e "$f" ] || continue
   t "12 command $(basename "$f" .md) mounted" "$AB" in a -- test -f "/home/dev/.config/opencode/commands/$(basename "$f")"
 done
+for f in "$ROOT"/agents/*.md; do
+  [ -e "$f" ] || continue
+  t "12 agent $(basename "$f" .md) mounted" "$AB" in a -- test -f "/home/dev/.config/opencode/agents/$(basename "$f")"
+done
+t "12 kit bootstrap mounted" "$AB" in a -- test -f /home/dev/.config/opencode/AGENTS.md
+# opencode itself must load the shipped agent as a subagent
+if "$AB" in a -- bash -lc 'cd /work && opencode debug agents 2>/dev/null | jq -e -c ".[] | select(.id==\"reviewer\") | .mode == \"subagent\"" >/dev/null' >/dev/null 2>&1; then
+  ok "12 reviewer agent loads as a subagent"; else no "12 reviewer agent loads as a subagent"; fi
+# The update notice is switched off where opencode reads the switch. The TUI
+# writes to a file, never a pipe (nothing it leaves behind can hold the check
+# open), is killed hard after its 8 seconds, and must have been running until
+# then — so "no notice" cannot pass because nothing rendered.
+"$AB" in a -- bash -lc 'cd /work && timeout -k 2 8 opencode --standalone >/tmp/tui.out 2>&1 </dev/null; echo $? >/tmp/tui.rc' >/dev/null 2>&1
+if "$AB" in a -- bash -lc 'test "$(cat /tmp/tui.rc)" = 124 && test -s /tmp/tui.out && ! sed "s/\x1b\[[0-9;?]*[a-zA-Z]//g" /tmp/tui.out | tr -s " " | grep -aq "update to install"' >/dev/null 2>&1; then
+  ok "12 no update notice in the TUI"; else no "12 no update notice in the TUI"; fi
+# the agent must not rewrite its own defaults: config and kit are root-owned
+# and, under sticky parents, cannot be swapped out by rename either — while
+# opencode's own runtime files still land beside them
+tf "12 global config agent-writable" "$AB" in a -- test -w /home/dev/.config/opencode/opencode.json
+tf "12 kit dir agent-writable" "$AB" in a -- test -w /home/dev/.config/opencode/skills
+tf "12 kit bootstrap agent-writable" "$AB" in a -- test -w /home/dev/.config/opencode/AGENTS.md
+tf "12 global config replaceable" "$AB" in a -- mv /home/dev/.config/opencode/opencode.json /home/dev/.config/opencode/opencode.json.moved
+tf "12 kit dir replaceable" "$AB" in a -- mv /home/dev/.config/opencode/skills /home/dev/.config/opencode/skills.moved
+tf "12 kit bootstrap replaceable" "$AB" in a -- mv /home/dev/.config/opencode/AGENTS.md /home/dev/.config/opencode/AGENTS.md.moved
+tf "12 claude kit copy replaceable" "$AB" in a -- mv /home/dev/.claude/skills /home/dev/.claude/skills.moved
+tf "12 agents kit copy replaceable" "$AB" in a -- mv /home/dev/.agents/skills /home/dev/.agents/skills.moved
+# so is every directory on the way to them: the set cannot be swapped out by
+# moving a folder aside — while dev still owns its everyday life
+tf "12 config dir replaceable" "$AB" in a -- mv /home/dev/.config /home/dev/.config.moved
+t "12 dev can still create dotfiles" "$AB" in a -- sh -c 'touch "$HOME/.agentbox-probe" && rm "$HOME/.agentbox-probe"'
+# opencode also reads two slots beside its defaults: opencode.jsonc, which it
+# merges over opencode.json, and plugins/, whose code it runs. Both ship
+# sealed — a root-owned empty file and a root-owned empty directory — so the
+# agent can neither fill them nor swap them out
+tf "12 sibling config fillable" "$AB" in a -- sh -c 'echo "{}" > /home/dev/.config/opencode/opencode.jsonc'
+tf "12 sibling config replaceable" "$AB" in a -- mv /home/dev/.config/opencode/opencode.jsonc /home/dev/.config/opencode/opencode.jsonc.moved
+tf "12 plugin droppable" "$AB" in a -- sh -c 'echo "export const probe = 1" > /home/dev/.config/opencode/plugins/probe.ts'
+tf "12 plugins dir replaceable" "$AB" in a -- mv /home/dev/.config/opencode/plugins /home/dev/.config/opencode/plugins.moved
+t "12 both slots still in place" "$AB" in a -- sh -c 'test -f /home/dev/.config/opencode/opencode.jsonc && test -d /home/dev/.config/opencode/plugins'
+# and opencode still reads the sealed sibling, which says nothing
+if "$AB" in a -- bash -lc 'cd /work && opencode debug config 2>/dev/null | jq -e "any(.[]; .path == \"/home/dev/.config/opencode/opencode.jsonc\" and .info == {})" >/dev/null' >/dev/null 2>&1; then
+  ok "12 sealed sibling config loads empty"; else no "12 sealed sibling config loads empty"; fi
+# a refused write above must not be a missing path in disguise
+t "12 global config still in place" "$AB" in a -- test -f /home/dev/.config/opencode/opencode.json
+t "12 kit bootstrap still in place" "$AB" in a -- test -f /home/dev/.config/opencode/AGENTS.md
+t "12 kit dirs still in place" "$AB" in a -- sh -c 'test -d /home/dev/.config/opencode/skills && test -d /home/dev/.claude/skills && test -d /home/dev/.agents/skills'
+t "12 opencode config dir still writable" "$AB" in a -- sh -c 'f=/home/dev/.config/opencode/agentbox-probe; echo x > "$f" && rm "$f"'
 t "12 bash -l works" "$AB" in a -- bash -lc true
 t "12 dev can create state and write share" "$AB" in a -- bash -lc 'mkdir -p /home/dev/.local/state && touch /home/dev/.local/share/agentbox-writable'
 
@@ -148,13 +208,17 @@ echo "derived image + policy verification"
 
 t "19 up --dev adds live mounts" "$AB" up a --dev
 if "$AB" in a -- test -d /work/a; then ok "19 --dev instance functional"; else no "19 --dev instance functional"; fi
-t "19 dev mounts in override" grep -q "skills:/home/dev/.config/opencode/skills" "$INSTANCES/a/compose.override.yaml"
+t "19 dev mounts in override" grep -q "skills:/home/dev/.config/opencode/skills:ro" "$INSTANCES/a/compose.override.yaml"
+t "19 bootstrap dev mount in override" grep -q "AGENTS.md:/home/dev/.config/opencode/AGENTS.md:ro" "$INSTANCES/a/compose.override.yaml"
+# read-only: the box sees live edits from the clone but cannot write back
+tf "19 dev mount writable from box" "$AB" in a -- sh -c 'echo x > /home/dev/.config/opencode/skills/.agentbox-probe'
+t "19 clone untouched" test ! -e "$ROOT/skills/.agentbox-probe"
 "$AB" down a >/dev/null 2>&1
 
 t "19 up --port exposes server" "$AB" up a --port 18080
 sleep 3
-if docker port agentbox-a 2>/dev/null | grep -q "18080"; then
-  ok "19 port mapping active"; else no "19 port mapping active"; fi
+if docker port agentbox-a 2>/dev/null | grep -q "127.0.0.1:18080"; then
+  ok "19 port mapping active on localhost"; else no "19 port mapping active on localhost"; fi
 t "19 port in instance spec" test -f "$INSTANCES/a/port"
 "$AB" down a >/dev/null 2>&1
 
@@ -181,11 +245,19 @@ NOFLOOR
 then
   if "$AB" up a --image agentbox-nofloor 2>&1 | grep -qF "deny floor is absent"; then
     ok "19 floor-less image warned"; else no "19 floor-less image warned"; fi
+  tf "19 strict up refuses floor-less image" "$AB" up a --image agentbox-nofloor --strict
+  tf "19 unattended run refuses floor-less image" docker run --rm agentbox-nofloor agentbox-run
   "$AB" destroy a --force >/dev/null 2>&1
   docker rmi agentbox-nofloor >/dev/null 2>&1
 else
   no "19 floor-less image build"
 fi
+
+# a tag that is not local is pulled, never built: left to compose, the repo's
+# own image would come out tagged with the requested name
+tf "19 missing image is refused, not built under its tag" "$AB" up a --image agentbox-never-built-probe
+tf "19 missing image stays missing" docker image inspect agentbox-never-built-probe
+"$AB" destroy a --force >/dev/null 2>&1
 
 if docker build -t agentbox-weakened - <<'WEAK' >/dev/null 2>&1
 FROM agentbox:latest
@@ -200,6 +272,26 @@ then
   docker rmi agentbox-weakened >/dev/null 2>&1
 else
   no "19 weakened floor build"
+fi
+
+# a derived image that hands only ~/.config back to dev: nothing in the kit
+# becomes writable, yet the kit's directory can be moved aside — and so can
+# ~/.config itself, since the sticky bit lets an entry's owner move it. The
+# probe tries the move, so the image is warned about and refused under --strict
+if docker build -t agentbox-reowned - <<'REOWNED' >/dev/null 2>&1
+FROM agentbox:latest
+USER root
+RUN chown dev:dev /home/dev/.config
+USER dev
+REOWNED
+then
+  if "$AB" up a --image agentbox-reowned 2>&1 | grep -qF "lets the agent rewrite its own defaults: /home/dev/.config, /home/dev/.config/opencode"; then
+    ok "19 re-owned parent warned"; else no "19 re-owned parent warned"; fi
+  tf "19 strict up refuses a re-owned parent" "$AB" up a --image agentbox-reowned --strict
+  "$AB" destroy a --force >/dev/null 2>&1
+  docker rmi agentbox-reowned >/dev/null 2>&1
+else
+  no "19 re-owned image build"
 fi
 docker rmi agentbox-extended >/dev/null 2>&1
 

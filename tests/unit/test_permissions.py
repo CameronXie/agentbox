@@ -94,11 +94,21 @@ def test_parse_policy_rejects_item_before_section():
         parse_policy('  - {tool: shell, effect: allow, pattern: "ls *"}\n')
 
 
-def test_emit_floor_maps_to_v2_policies():
+def test_emit_floor_holds_only_policies():
+    """The floor is the one thing projects cannot reach, so it holds the one
+    thing that must hold: nothing else lives there."""
     floor = json.loads(emit_floor([DenyRule(tool="shell", pattern="rm -rf *")]))
-    assert floor["policies"] == [
-        {"action": "tool.use", "resource": "shell:rm -rf *", "effect": "deny"}
-    ]
+    assert floor == {
+        "$schema": "https://opencode.ai/config.json",
+        "policies": [{"action": "tool.use", "resource": "shell:rm -rf *", "effect": "deny"}],
+    }
+
+
+def test_emit_global_turns_update_checks_off():
+    """opencode reads `autoupdate` from the global config only: at system
+    level the TUI still shows its update notice."""
+    config = json.loads(emit_global([Rule(tool="read", effect="allow", pattern="*")]))
+    assert config["autoupdate"] is False
 
 
 def test_emit_global_maps_tool_to_action():

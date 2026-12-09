@@ -7,9 +7,12 @@ action type — the alias localizes it so register() signatures stay clean.
 """
 
 import argparse
+import sys
 from typing import TypeAlias
 
-SubParsers: TypeAlias = argparse._SubParsersAction
+# a string alias: the action is generic only in the type stubs, and the
+# runtime class is not subscriptable
+SubParsers: TypeAlias = "argparse._SubParsersAction[argparse.ArgumentParser]"
 
 
 def info(message: str) -> None:
@@ -18,8 +21,9 @@ def info(message: str) -> None:
 
 
 def warn(message: str) -> None:
-    """Warnings are facts the operator should see, never blockers."""
-    print(f"agentbox: warning: {message}")
+    """Warnings are facts the operator should see, never blockers. They go to
+    stderr so stdout stays clean for data and for `up --print-compose`."""
+    print(f"agentbox: warning: {message}", file=sys.stderr)
 
 
 def confirm(prompt: str) -> bool:

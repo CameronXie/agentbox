@@ -27,10 +27,11 @@ tf "3 colon path rejected" "$AB" add "$TMP/co:lon"
 mkdir -p "$TMP/qu\"ote"
 tf "3 quote path rejected" "$AB" add "$TMP/qu\"ote"
 
-# the exit code depends on docker presence (compose up may fail on a
-# dockerless host) — the written override is the dockerless contract and is
-# asserted below
-"$AB" up a >/dev/null 2>&1
+# the written instance dir is the dockerless contract and is asserted below:
+# --dry-run records it exactly like a start and never reaches docker — a real
+# start builds the image, for minutes and unseen, wherever a daemon is
+# present (the dev container)
+"$AB" up a --dry-run >/dev/null 2>&1
 OVR="$INSTANCES/a/compose.override.yaml"
 t "4 override written" test -f "$OVR"
 tg "4 container_name" 'container_name: "agentbox-a"' "$OVR"
@@ -58,6 +59,20 @@ t "7 re-add a" "$AB" add "$TMP/pa" --name a
 mkdir -p "$ARTIFACTS/a"
 if printf 'y\n' | "$AB" rm a --artifacts >/dev/null 2>&1; then ok "7 rm --artifacts y"; else no "7 rm --artifacts y"; fi
 t "7 artifacts deleted" test ! -d "$ARTIFACTS/a"
+
+# rm without --artifacts keeps them and says where; clean sweeps the orphans of
+# unregistered projects, and a2 exists so the registry is not empty — clean
+# skips the sweep while it is
+t "7 add a" "$AB" add "$TMP/pa" --name a
+mkdir -p "$ARTIFACTS/a"
+if "$AB" rm a 2>/dev/null | grep -qF "artifacts kept at"; then ok "7 rm reports kept artifacts"; else no "7 rm reports kept artifacts"; fi
+t "7 artifacts still there" test -d "$ARTIFACTS/a"
+t "7 add a2" "$AB" add "$TMP/pa" --name a2
+if printf 'n\n' | "$AB" clean >/dev/null 2>&1; then ok "7 clean runs"; else no "7 clean runs"; fi
+t "7 declined clean keeps artifacts" test -d "$ARTIFACTS/a"
+"$AB" clean --force >/dev/null 2>&1
+t "7 clean removes orphaned artifacts" test ! -d "$ARTIFACTS/a"
+"$AB" rm a2 >/dev/null 2>&1
 
 t "8 add x" "$AB" add "$TMP/pa" --name x
 mkdir -p "$INSTANCES/x"

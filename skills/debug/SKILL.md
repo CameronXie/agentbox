@@ -1,8 +1,11 @@
 ---
 name: debug
-description: Use on every bug, failing test, or surprising behavior before any fix is proposed — the root cause is found and proven first; a fix without one is a guess
+description: Use on every bug, failing test or surprising behavior, before any fix is proposed — the cause is proven first
 license: MIT
+compatibility: Designed for an AgentBox instance (writes under $AGENTBOX_ARTIFACTS or the project's .agentbox/)
 ---
+
+# Debug
 
 ## Purpose
 
@@ -14,6 +17,10 @@ cause moves the bug; it does not end it.
 Any failure — bug, failing test, build break, behavior that surprises —
 before a fix is proposed. Also mid-repair: a second failed attempt is a
 signal, not a setback.
+
+## Rule
+
+No fix before a proven cause: "the cause is X, the evidence is Y".
 
 ## Method
 
@@ -50,6 +57,7 @@ assumption, a cross-component surprise:
 
 - Project has `.agentbox/`: `<project>/.agentbox/artifacts/postmortems/`.
 - Otherwise: `${AGENTBOX_ARTIFACTS:-/agentbox/artifacts}/<project>/postmortems/`.
+- `<project>` is the mounted directory name under `/work/`.
 - Filename: `YYYY-MM-DD-kebab-case-symptom.md`.
 
 ## Format
@@ -75,3 +83,27 @@ assumption, a cross-component surprise:
     ## Keeping it out
 
     < what now prevents its return >
+
+## Example
+
+    Symptom:   checkout returns 500 a few times a day.
+    Dated:     began when the coupon service moved behind a pool.
+    Twin:      cart totals read coupons through a retry; checkout did not.
+    Cause:     the pool closes idle connections at 30s and checkout reuses
+               one at 31s — forced the pool to 1s, the error reproduces
+               on every call.
+    Fix:       checkout reads coupons through the same retry, in one place.
+    Proof:     pool at 1s, full suite — 212 passed.
+
+## Red flags
+
+- A fix that would also "fix" a dozen other bugs
+- Reaching for a rewrite when two repairs fail — re-read the failure first
+- A test added after the fix that never failed
+- "It works on my machine", with no steps to reproduce
+
+## Rules
+
+- A repair that did not work is evidence about the cause, not a reason to
+  try harder with the same idea.
+- A fix that needs a decision the design did not make returns to `design`.

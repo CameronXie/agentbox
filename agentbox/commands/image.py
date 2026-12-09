@@ -2,7 +2,9 @@
 
 update always builds the base tag — a persistent AGENTBOX_IMAGE export must
 never retag the base — and recreates running instances by replaying their
-recorded specs (read → fill targets → write).
+recorded specs (read → fill targets → write). An instance is only taken
+down once its image is local and passes policy, so a failed pull or a
+strict refusal leaves the running box untouched.
 """
 
 import argparse
@@ -10,7 +12,7 @@ from dataclasses import replace
 
 from agentbox.app import App
 from agentbox.commands import SubParsers, info
-from agentbox.commands.instance import resolve_targets, start_instance
+from agentbox.commands.instance import instance_names, prepare_image, resolve_targets
 from agentbox.compose import ComposeProject
 from agentbox.errors import AgentBoxError
 from agentbox.permissions import write_configs
@@ -33,22 +35,24 @@ def cmd_update(app: App, args: argparse.Namespace) -> int | None:
     if not args.all:
         info("instances pick up the new image on their next 'up'")
         return 0
-    for entry in sorted(app.paths.instances.iterdir()):
-        if not entry.is_dir() or not app.docker.is_running(ComposeProject.for_instance(app.paths, entry.name)):
+    for name in instance_names(app):
+        project = ComposeProject.for_instance(app.paths, name)
+        if not app.docker.is_running(project):
             continue
-        spec = app.instances.read(entry.name)
+        spec = app.instances.read(name)
         if not spec.projects:
             info(f"skipping '{spec.instance}': no projects meta")
             continue
         try:
             targets = resolve_targets(app.registry, spec.projects)
+            spec = replace(spec, targets=targets)
+            image = prepare_image(app, spec)
         except AgentBoxError as error:
             info(f"skipping '{spec.instance}': {error}")
             continue
-        spec = replace(spec, targets=targets)
         app.instances.write(spec)
-        app.docker.rm_force_quiet(ComposeProject.for_instance(app.paths, spec.instance))
-        if start_instance(app, spec) == 0:
+        app.docker.rm_force_quiet(project)
+        if app.docker.compose_up(project, image) == 0:
             info(f"recreated '{spec.instance}'")
         else:
             info(f"failed to recreate '{spec.instance}' (docker compose up returned non-zero)")

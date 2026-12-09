@@ -21,6 +21,7 @@ def up_ns(**overrides):
         "dry_run": False,
         "print_compose": False,
         "port": None,
+        "strict": None,
     }
     base.update(overrides)
     return ns(**base)
@@ -44,7 +45,8 @@ def make_instance(app, name, projects, running=True, dev=False, override=True):
     if override:
         (root / "compose.override.yaml").touch()
     if running:
-        app.docker.running.add(name)
+        app.docker.running.add(name)  # a running box is on the daemon
+        app.docker.containers.add(name)
 
 
 class FakeDocker(Docker):
@@ -59,10 +61,19 @@ class FakeDocker(Docker):
         self.logs_output = "container-log-output"
         self.policy_content = '{"permission": {"bash": {}}}'
         self.global_content = None
+        self.sibling_content = None
+        self.bootstrap_content = None
         self.existing_images = set()
+        self.writable_paths = set()
+        self.pulls = []
+        self.pull_fails = False
+        self.containers = set()
+        self.rm_fails_for = set()
 
     def run(self, args):
         self.calls.append(args)
+        if "down" in args:
+            self.containers.discard(self._box(args))
         code = 1 if any(fragment in args for fragment in self.fail_on) else 0
         return subprocess.CompletedProcess(args, code)
 
@@ -71,11 +82,26 @@ class FakeDocker(Docker):
         self.env_overrides = env
         if "up" in args:
             self.existing_images.add(env["AGENTBOX_IMAGE"])
+            if self._box(args) is not None:
+                self.containers.add(self._box(args))
         code = 1 if any(fragment in args for fragment in self.fail_on) else 0
         return subprocess.CompletedProcess(args, code)
 
+    def _box(self, args):
+        """The instance a call names by its container; None when it names none."""
+        return next((arg.removeprefix("agentbox-") for arg in args if arg.startswith("agentbox-")), None)
+
     def run_quiet(self, args):
         self.calls.append(args)
+
+    def rm_force_quiet(self, project):
+        """Records the call the real one makes; the container goes unless its removal is set to fail."""
+        self.calls.append(["rm", "-f", project.container])
+        if project.name not in self.rm_fails_for:
+            self.containers.discard(project.name)
+
+    def container_exists(self, project):
+        return project.name in self.containers
 
     def is_running(self, project):
         return project.name in self.running
@@ -102,10 +128,24 @@ class FakeDocker(Docker):
             return self.policy_content
         if container_path == opencode.GLOBAL_PATH:
             return self.global_content
+        if container_path == opencode.SIBLING_PATH:
+            return self.sibling_content
+        if container_path == opencode.BOOTSTRAP_PATH:
+            return self.bootstrap_content
         return None
 
     def image_exists(self, image):
         return image in self.existing_images
+
+    def pull(self, image):
+        """A successful pull makes the image local, as the real one does."""
+        self.pulls.append(image)
+        if not self.pull_fails:
+            self.existing_images.add(image)
+        return 1 if self.pull_fails else 0
+
+    def agent_writable(self, image, protected, parents):
+        return [path for path in (*protected, *parents) if path in self.writable_paths]
 
     def last(self, fragment):
         return next((call for call in reversed(self.calls) if fragment in call), None)

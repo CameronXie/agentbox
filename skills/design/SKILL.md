@@ -1,8 +1,11 @@
 ---
 name: design
-description: Use before any non-trivial build — surface the real intent, present the candidate approaches with a recommendation, and secure an approved design before code exists
+description: Use before any non-trivial build, to turn a request into an approved design
 license: MIT
+compatibility: Designed for an AgentBox instance (writes under $AGENTBOX_ARTIFACTS or the project's .agentbox/)
 ---
+
+# Design
 
 ## Purpose
 
@@ -15,6 +18,10 @@ left open.
 Before any non-trivial creative work — feature, component, behavior
 change. A trivial fix with one obvious shape skips this; say what was
 done instead.
+
+## Rule
+
+Code waits for approval; reading code is not building.
 
 ## Method
 
@@ -46,7 +53,8 @@ done instead.
     # Design: <Title>
 
     Date: <YYYY-MM-DD>
-    Status: <draft | approved | superseded>
+    Status: <draft | approved | superseded by <file>>
+    Supersedes: <the design this one replaces, if any>
 
     ## Intent
 
@@ -60,18 +68,70 @@ done instead.
 
     < what the project and the environment impose >
 
+    ## Acceptance criteria
+
+    < each one checkable by a person or a command — GIVEN … WHEN … THEN …,
+      or WHEN … THE SYSTEM SHALL …; two or three are plenty for a small
+      change >
+
     ## Approaches
 
     < the real candidates, what each gives up, the pick, the reason >
+
+    ## Risk
+
+    < what a mistake here costs, and how the change is undone: the branch,
+      the migration's down step, the flag that turns it off >
 
     ## Left to the builder
 
     < the how-choices this document deliberately does not make >
 
+    ## Approval
+
+    Approved by: <name>, <date>   — left empty until a person fills it in
+
+## Example
+
+    # Design: Expire idle sessions server-side
+
+    Date: 2026-11-20
+    Status: approved
+
+    ## Intent
+
+    Users expect to be signed out after 30 idle minutes; today a session
+    lives until its token expires, seven days later.
+
+    ## Acceptance criteria
+
+    - GIVEN a session idle for 30 minutes, WHEN any request arrives,
+      THEN the server answers 401 and the session row is gone
+    - GIVEN activity every 10 minutes, WHEN 29 minutes pass,
+      THEN the session stays valid
+
+    ## Approaches
+
+    1. Sliding expiry on every request — one column, one index; chosen.
+    2. A scheduled sweep of idle rows — adds a scheduler for one query.
+
+    ## Risk
+
+    Low: one migration with a working down step; no flag needed.
+
+## Red flags
+
+- A criterion that cannot fail
+- "Approaches" with one real option and two strawmen
+- A Non-goals section that quietly holds the hard part
+- Recording the pick without the reason
+- Filling in the Approval line yourself
+
 ## Rules
 
-- Code waits for approval; reading code is not building.
 - A throwaway spike the user agreed to stays throwaway — keeping any
   of it re-enters this skill.
 - The approved document goes to the plan skill next; decisions with
   lasting consequences go on to the adr skill.
+- When this design replaces an earlier one, set that document's Status to
+  `superseded by <this file>` — history is marked, never rewritten.

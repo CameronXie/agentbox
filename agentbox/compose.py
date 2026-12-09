@@ -12,6 +12,10 @@ from agentbox.config import Paths
 from agentbox.spec import OVERRIDE_FILE, InstanceSpec
 
 DEV_KINDS = ("skills", "agents", "commands")
+# the kit's bootstrap is one file whose repo path (harness/opencode/) does not
+# mirror its in-box path, so it is listed as (repo-relative source, in-box
+# target) pairs and mounted read-only in dev mode like the kind directories
+DEV_FILES = (("harness/opencode/AGENTS.md", "/home/dev/.config/opencode/AGENTS.md"),)
 CONTAINER_PORT = 49374
 
 OVERRIDE_TEMPLATE = """services:
@@ -64,10 +68,14 @@ class ComposeProject:
 
 
 def mount_pairs(paths: Paths, spec: InstanceSpec) -> list[tuple[Path | str, str]]:
-    """(host, container) mount pairs for one instance — data only, no formatting.
+    """(host, container-side) mount pairs for one instance — data only, no
+    quoting.
 
     Order is the mount order: projects, artifacts, session data, then the
-    live dev mounts when spec.dev.
+    live dev mounts when spec.dev (the repo's kit directories and its
+    bootstrap file). A dev mount ends in compose's `:ro` option: the box
+    sees live edits from the clone but can never write back into the kit
+    every later image is built from.
     """
     instance_dir = paths.instances / spec.instance
     pairs: list[tuple[Path | str, str]] = [
@@ -76,7 +84,8 @@ def mount_pairs(paths: Paths, spec: InstanceSpec) -> list[tuple[Path | str, str]
     pairs.append((paths.artifacts, "/agentbox/artifacts"))
     pairs.append((instance_dir / "data", "/home/dev/.local/share"))
     if spec.dev:
-        pairs.extend((paths.repo / kind, f"/home/dev/.config/opencode/{kind}") for kind in DEV_KINDS)
+        pairs.extend((paths.repo / kind, f"/home/dev/.config/opencode/{kind}:ro") for kind in DEV_KINDS)
+        pairs.extend((paths.repo / source, f"{target}:ro") for source, target in DEV_FILES)
     return pairs
 
 
@@ -98,10 +107,14 @@ def override_yaml(paths: Paths, spec: InstanceSpec) -> str:
 
 def _ports_section(spec: InstanceSpec) -> str:
     """Port mapping + headless serve through a login shell so the project
-    .env files (merged by /etc/profile.d/agentbox-env.sh) reach the server."""
+    .env files (merged by /etc/profile.d/agentbox-env.sh) reach the server.
+
+    The mapping is bound to loopback: an unauthenticated opencode server
+    must not be reachable from the network.
+    """
     if not spec.port:
         return ""
     return (
-        f'    ports:\n      - "{spec.port}:{CONTAINER_PORT}"\n'
+        f'    ports:\n      - "127.0.0.1:{spec.port}:{CONTAINER_PORT}"\n'
         f'    command: ["bash", "-l", "-c", "opencode serve --hostname 0.0.0.0 --port {CONTAINER_PORT}"]\n'
     )

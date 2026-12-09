@@ -5,23 +5,41 @@ on:
   push:
     branches: [main]
 
+# the workflow only reads the checkout and runs tests
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   test:
-    name: lint + unit + dockerless acceptance
+    name: lint + unit + dockerless acceptance (python ${{ matrix.python }})
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # the floor is the supported minimum, the ceiling the dev container's
+    # version: ruff only checks syntax, not which stdlib calls exist
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.14"]
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: ${{ matrix.python }}
       - run: uv sync
+      # setup-uv only sets UV_PYTHON; the acceptance scripts run the shim
+      # through whatever `python3` is first on PATH
+      - name: Put the selected Python first on PATH
+        run: echo "$(dirname "$(uv run python -c 'import sys; print(sys.executable)')")" >> "$GITHUB_PATH"
       - run: make lint test-unit test-acceptance-core test-acceptance-utilities
 
   acceptance-docker:
     name: docker acceptance loop
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       # the runner's own docker daemon — together with the test job this is

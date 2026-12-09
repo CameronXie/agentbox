@@ -1,8 +1,9 @@
+"""Instance listing and `show`, including the network posture it reports."""
 
 import pytest
 from helpers import add_project, ns, up_ns
 
-from agentbox.commands.instance import cmd_ls, cmd_show, cmd_up
+from agentbox.commands.instance import cmd_ls, cmd_show, cmd_up, show_lines
 from agentbox.errors import AgentBoxError
 
 
@@ -75,6 +76,8 @@ def test_show_prints_recorded_spec(app, tmp_path, capsys):
     assert "dev:       yes" in out
     assert "offline:   yes" in out
     assert "status:    not created" in out
+    assert "network:   none" in out
+    assert "published: nothing" in out
     assert "override:" in out and "data:" in out
 
 
@@ -83,5 +86,19 @@ def test_show_defaults_to_base_image(app, tmp_path, capsys):
     cmd_up(app, up_ns())
     cmd_show(app, ns(instance="a"))
     assert "image:     agentbox:latest" in capsys.readouterr().out
+
+
+def test_show_reports_network_posture(app, tmp_path):
+    add_project(app, tmp_path)
+    cmd_up(app, up_ns(port=8080, strict=True))
+    out = "\n".join(show_lines(app, "a"))
+    assert "network:   full outbound" in out
+    assert "published: 127.0.0.1:8080 -> opencode server" in out
+    assert "strict:    yes" in out
+    cmd_up(app, up_ns(port=0, offline=True, strict=False))
+    out = "\n".join(show_lines(app, "a"))
+    assert "network:   none" in out
+    assert "published: nothing" in out
+    assert "strict:    no" in out
 
 

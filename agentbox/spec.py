@@ -21,6 +21,7 @@ class InstanceSpec:
     targets: dict[str, str]
     dev: bool = False
     offline: bool = False
+    strict: bool = False
     image: str | None = None
     port: int | None = None
 

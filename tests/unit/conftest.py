@@ -1,8 +1,25 @@
+import subprocess
+
 import pytest
 from helpers import FakeDocker
 
 from agentbox.app import build_app
 from agentbox.config import Paths
+
+
+@pytest.fixture(autouse=True)
+def no_real_docker(monkeypatch):
+    """Unit tests never reach a docker daemon. A test that gets past its
+    FakeDocker and calls the real client fails here, on every machine —
+    instead of passing or failing by whether a box happens to be running."""
+    real_run = subprocess.run
+
+    def guarded(args, *more, **kwargs):
+        if args and str(args[0]).endswith("docker"):
+            raise AssertionError("unit test reached the real docker client — inject FakeDocker (tests/unit/helpers.py)")
+        return real_run(args, *more, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", guarded)
 
 
 @pytest.fixture

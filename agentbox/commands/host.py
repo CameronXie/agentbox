@@ -10,7 +10,7 @@ from pathlib import Path
 
 from agentbox.app import App
 from agentbox.commands import SubParsers, confirm, info, warn
-from agentbox.compose import ComposeProject
+from agentbox.commands.instance import instance_names, remove_boxes, unreachable_box_warning
 from agentbox.config import CONFIG_KEYS, Paths, load_config_file, write_config_file
 from agentbox.doctor import run_checks
 from agentbox.errors import AgentBoxError
@@ -49,7 +49,6 @@ def config_set(app: App, args: argparse.Namespace) -> None:
         )
     if check_path(str(Path(args.value).expanduser())):
         warn(f"value contains spaces: {args.value}")
-    app.paths.ensure()
     settings = load_config_file(app.paths.config_home)
     settings[args.key] = str(Path(args.value).expanduser())
     write_config_file(app.paths.config_home, settings)
@@ -117,7 +116,12 @@ def cmd_path(app: App, args: argparse.Namespace) -> None:
 
 
 def sweep_orphans(app: App, force: bool) -> None:
-    """Remove instance dirs without a projects meta (prompted unless force)."""
+    """Remove instance dirs without a projects meta (prompted unless force).
+
+    A box that survives its removal keeps its dir, so nothing is left
+    running against a directory that no longer exists; the next clean offers
+    it again.
+    """
     orphans = [
         entry.name
         for entry in sorted(app.paths.instances.iterdir())
@@ -126,11 +130,52 @@ def sweep_orphans(app: App, force: bool) -> None:
     for name in orphans:
         if not force and not confirm(f"Remove orphaned instance dir '{name}'? [y/N] "):
             continue
-        app.docker.rm_force_quiet(ComposeProject.for_instance(app.paths, name))
+        left = remove_boxes(app, [name])
+        if left is None:
+            warn(unreachable_box_warning(name))
+        elif left:
+            warn(
+                f"could not remove agentbox-{name} — orphaned instance dir '{name}' kept; "
+                "remove the container by hand and run clean again"
+            )
+            continue
         app.instances.destroy(name)
         info(f"removed orphaned instance '{name}'")
     if not orphans:
         info("no orphaned instances")
+
+
+def orphan_artifacts(app: App) -> list[str]:
+    """Artifact folders whose project is no longer registered, sorted."""
+    registered = app.registry.entries()
+    root = app.paths.artifacts
+    if not root.is_dir():
+        return []
+    # a symlink is not a folder agentbox created, and rmtree refuses it
+    return [
+        entry.name
+        for entry in sorted(root.iterdir())
+        if entry.is_dir() and not entry.is_symlink() and entry.name not in registered
+    ]
+
+
+def sweep_orphan_artifacts(app: App, force: bool) -> None:
+    """Remove artifact folders of unregistered projects (prompted unless force).
+
+    Skipped while the registry is empty: with no registrations every folder
+    looks orphaned, and artifacts are the one thing agentbox cannot rebuild.
+    """
+    orphans = orphan_artifacts(app)
+    if orphans and not app.registry.entries():
+        warn(f"{len(orphans)} artifact folder(s) found but the registry is empty — not removing them by guesswork")
+        return
+    for name in orphans:
+        if not force and not confirm(f"Remove artifacts of unregistered project '{name}'? [y/N] "):
+            continue
+        shutil.rmtree(app.paths.artifacts / name)
+        info(f"removed orphaned artifacts '{name}'")
+    if not orphans:
+        info("no orphaned artifacts")
 
 
 def sweep_empty_log_dirs(app: App) -> None:
@@ -157,8 +202,9 @@ def sweep_cache(app: App) -> None:
 
 
 def cmd_clean(app: App, args: argparse.Namespace) -> None:
-    """Sweep orphans, empty log dirs, and caches."""
+    """Sweep orphans, orphaned artifacts, empty log dirs, and caches."""
     sweep_orphans(app, args.force)
+    sweep_orphan_artifacts(app, args.force)
     sweep_empty_log_dirs(app)
     sweep_cache(app)
 
@@ -188,6 +234,33 @@ def safe_purge_root(path: Path) -> bool:
     )
 
 
+def stop_boxes(app: App) -> int:
+    """Remove every instance's container and network; returns how many are confirmed gone.
+
+    Done before any state is deleted: a box left running would be bound to
+    directories that no longer exist, invisible to every later command.
+    Nothing is claimed without the daemon's word: with docker unreachable
+    the boxes are named with the command that removes them, and a container
+    that survives its removal stops the purge.
+    """
+    names = instance_names(app)
+    left = remove_boxes(app, names)
+    if left is None:
+        if names:
+            listing = " ".join(f"agentbox-{name}" for name in names)
+            warn(
+                f"docker is unreachable — the boxes of {len(names)} instance(s) were not removed; "
+                f"if they exist: docker rm -f {listing}"
+            )
+        return 0
+    if left:
+        raise AgentBoxError(
+            f"could not remove {', '.join(f'agentbox-{name}' for name in left)} — no host state was deleted; "
+            "remove the container(s) by hand and run purge again"
+        )
+    return len(names)
+
+
 def cmd_purge(app: App, args: argparse.Namespace) -> None:
     """Remove ALL host state behind a default-deny prompt; --image also drops the base tag."""
     existing = {name: root for name, root in purge_roots(app.paths).items() if root.exists()}
@@ -196,10 +269,14 @@ def cmd_purge(app: App, args: argparse.Namespace) -> None:
         return
     listing = "".join(f"\n  {root}" for root in existing.values())
     if not args.force and not confirm(
-        f"Delete ALL agentbox state under:{listing}\nRegistry, artifacts, sessions and config will be gone. [y/N] "
+        f"Delete ALL agentbox state under:{listing}\n"
+        "Running boxes are stopped; registry, artifacts, sessions and config will be gone. [y/N] "
     ):
         info("aborted — nothing deleted")
         return
+    boxes = stop_boxes(app)
+    if boxes:
+        info(f"removed the containers of {boxes} instance(s)")
     for root in existing.values():
         if not safe_purge_root(root):
             warn(f"refusing to remove {root} — purge only deletes agentbox-named roots; remove it manually")
@@ -207,8 +284,12 @@ def cmd_purge(app: App, args: argparse.Namespace) -> None:
         shutil.rmtree(root)
         info(f"removed {root}")
     if args.image:
-        result = app.docker.run(["rmi", "agentbox:latest"])
-        if result.returncode == 0:
+        if not app.docker.daemon_ok():
+            warn(
+                "docker is unreachable — image agentbox:latest was not removed; "
+                "if it exists: docker rmi agentbox:latest"
+            )
+        elif app.docker.run(["rmi", "agentbox:latest"]).returncode == 0:
             info("removed image agentbox:latest")
         else:
             info("image agentbox:latest not removed (missing or in use)")
@@ -233,7 +314,7 @@ def register(sub: SubParsers) -> None:
 
     sub.add_parser("doctor", help="check the environment for common problems").set_defaults(func=cmd_doctor)
 
-    p = sub.add_parser("clean", help="remove orphaned instance dirs, empty log dirs and caches")
+    p = sub.add_parser("clean", help="remove orphaned instance dirs, orphaned artifacts, empty log dirs and caches")
     p.add_argument("--force", action="store_true", help="skip confirmation prompts")
     p.set_defaults(func=cmd_clean)
 

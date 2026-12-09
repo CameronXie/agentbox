@@ -31,6 +31,15 @@ def test_logs_last_prints_captured_log(app, capsys):
     assert app.docker.last("logs") is None
 
 
+def test_logs_last_shows_bytes_outside_utf8_replaced(app, capsys):
+    """A captured log is data: what a box printed outside UTF-8 is shown, not raised."""
+    (app.paths.instances / "a").mkdir()
+    (app.paths.logs / "a").mkdir(parents=True)
+    (app.paths.logs / "a" / "last.log").write_bytes(b"progress \xff\xfe 100%\n")
+    assert cmd_logs(app, ns(instance="a", follow=False, last=True)) == 0
+    assert capsys.readouterr().out == "progress \ufffd\ufffd 100%\n"
+
+
 def test_logs_last_prefers_most_recent_capture(app, capsys):
     (app.paths.instances / "a").mkdir()
     log_dir = app.paths.logs / "a"
