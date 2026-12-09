@@ -1,7 +1,7 @@
 [project]
 name = "agentbox"
 version = "0.1.0"
-description = "Secure, reusable sandbox for AI coding agents"
+description = "Isolated Docker workspaces for AI coding agents"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []
@@ -15,6 +15,7 @@ build-backend = "hatchling.build"
 
 [dependency-groups]
 dev = [
+    "mypy>=2.4.1",
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
     "ruff>=0.17.3",
@@ -55,6 +56,12 @@ ignore = [
 
 [tool.ruff.lint.mccabe]
 max-complexity = 10
+
+[tool.mypy]
+# the floor, so a 3.11+ stdlib signature cannot slip in on a newer interpreter
+python_version = "3.10"
+files = ["agentbox"]
+strict = true
 
 [tool.coverage.report]
 fail_under = 98

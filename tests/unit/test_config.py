@@ -66,7 +66,7 @@ def test_config_set_rejects_unsafe_value(app):
 
 def test_config_set_warns_on_spaces(app, capsys):
     config_set(app, ns(key="data_home", value="/tmp/with space"))
-    assert "warning" in capsys.readouterr().out
+    assert "warning" in capsys.readouterr().err
 
 
 def test_ensure_seeds_env_private(tmp_path):

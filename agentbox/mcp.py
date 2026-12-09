@@ -6,13 +6,14 @@ Loading is harness-neutral: callers decide where the definitions land
 
 import json
 from pathlib import Path
+from typing import Any
 
 from agentbox.errors import AgentBoxError
 
 
-def load_mcp_servers(repo: Path) -> dict[str, dict]:
+def load_mcp_servers(repo: Path) -> dict[str, Any]:
     """{name: definition} from mcp/*.json sorted by name; invalid JSON fails loudly."""
-    servers: dict[str, dict] = {}
+    servers: dict[str, Any] = {}
     mcp_dir = repo / "mcp"
     if not mcp_dir.is_dir():
         return servers
@@ -21,7 +22,7 @@ def load_mcp_servers(repo: Path) -> dict[str, dict]:
     return servers
 
 
-def _load_mcp_definition(path: Path) -> dict:
+def _load_mcp_definition(path: Path) -> Any:
     """Parsed JSON, raising AgentBoxError naming the file when invalid."""
     try:
         return json.loads(path.read_text())

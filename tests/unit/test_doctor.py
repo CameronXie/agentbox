@@ -6,6 +6,7 @@ from helpers import FakeDocker, ns
 from agentbox.app import build_app
 from agentbox.commands.host import cmd_doctor
 from agentbox.config import Paths
+from agentbox.harness import opencode
 from agentbox.permissions import write_configs
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -15,6 +16,8 @@ REPO_FILES = (
     "Dockerfile",
     "harness/opencode/floor.json",
     "harness/opencode/global.json",
+    "harness/opencode/sibling.jsonc",
+    "harness/opencode/AGENTS.md",
     "scripts/agentbox-env.sh",
     "scripts/agentbox-run.sh",
 )
@@ -51,27 +54,67 @@ def test_reports_dockerfile_security_lines_drift(tmp_path, capsys):
     assert cmd_doctor(sick, ns()) == 1
     out = capsys.readouterr().out
     assert "fail dockerfile security lines" in out
-    assert "deny floor COPY" in out and "non-root user" in out
+    for label in (
+        "deny floor COPY",
+        "sibling config COPY",
+        "kit bootstrap COPY",
+        "non-root user",
+        "root-owned home and config",
+        "sticky home and config",
+        "root-owned plugins dir",
+    ):
+        assert label in out
+
+
+def test_repo_dockerfile_passes_its_own_security_lines(tmp_path, capsys):
+    """The needles describe the Dockerfile as shipped; a stale needle would pass silently here."""
+    assert cmd_doctor(make_app(tmp_path), ns()) == 0
+    assert "ok   dockerfile security lines" in capsys.readouterr().out
+
+
+def bake_configs(app):
+    """Make the fake base image carry the repo's own harness files, as an
+    image built from this tree would."""
+    harness = app.paths.repo / "harness" / "opencode"
+    app.docker.existing_images.add("agentbox:latest")
+    app.docker.policy_content = (harness / "floor.json").read_text()
+    app.docker.global_content = (harness / "global.json").read_text()
+    app.docker.sibling_content = (harness / "sibling.jsonc").read_text()
+    app.docker.bootstrap_content = (harness / "AGENTS.md").read_text()
 
 
 def test_base_image_policy_checked_when_built(tmp_path, capsys):
     healthy = make_app(tmp_path)
-    healthy.docker.existing_images.add("agentbox:latest")
-    healthy.docker.policy_content = (healthy.paths.repo / "harness/opencode/floor.json").read_text()
-    healthy.docker.global_content = (healthy.paths.repo / "harness/opencode/global.json").read_text()
+    bake_configs(healthy)
     assert cmd_doctor(healthy, ns()) == 0
     assert "ok   base image floor in sync" in capsys.readouterr().out
 
 
 def test_base_image_global_drift_fails(tmp_path, capsys):
     sick = make_app(tmp_path)
-    sick.docker.existing_images.add("agentbox:latest")
-    sick.docker.policy_content = (sick.paths.repo / "harness/opencode/floor.json").read_text()
+    bake_configs(sick)
     sick.docker.global_content = '{"permission": {"bash": {"*": "allow"}}}'
     assert cmd_doctor(sick, ns()) == 1
     out = capsys.readouterr().out
     assert "fail base image floor in sync" in out
     assert "global config differs from the repo policy" in out
+
+
+def test_base_image_bootstrap_drift_fails(tmp_path, capsys):
+    stale = make_app(tmp_path)
+    bake_configs(stale)
+    stale.docker.bootstrap_content = "# an older kit\n"
+    assert cmd_doctor(stale, ns()) == 1
+    assert "kit bootstrap differs from the repo's" in capsys.readouterr().out
+
+
+def test_base_image_sibling_config_drift_fails(tmp_path, capsys):
+    """A sibling that is not the empty placeholder speaks over the shipped defaults."""
+    stale = make_app(tmp_path)
+    bake_configs(stale)
+    stale.docker.sibling_content = '{"permissions": [{"action": "*", "resource": "*", "effect": "allow"}]}\n'
+    assert cmd_doctor(stale, ns()) == 1
+    assert "sibling config is not the repo's empty placeholder" in capsys.readouterr().out
 
 
 def test_base_image_policy_drift_fails(tmp_path, capsys):
@@ -82,6 +125,16 @@ def test_base_image_policy_drift_fails(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "fail base image floor in sync" in out
     assert "deny floor differs from the repo policy" in out
+
+
+def test_base_image_agent_writable_defaults_fail(tmp_path, capsys):
+    stale = make_app(tmp_path)
+    bake_configs(stale)
+    stale.docker.writable_paths.add(opencode.GLOBAL_PATH)
+    assert cmd_doctor(stale, ns()) == 1
+    out = capsys.readouterr().out
+    assert "fail base image floor in sync" in out
+    assert "lets the agent rewrite its own defaults" in out
 
 
 def test_base_image_policy_skipped_when_not_built(tmp_path, capsys):

@@ -9,6 +9,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from agentbox.errors import AgentBoxError
+
 CONFIG_KEYS = ("repo", "data_home", "state_home", "cache_home")
 
 
@@ -94,13 +96,21 @@ class Paths:
             os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
 
 
+def read_text(path: Path) -> str:
+    """A state file's text; one that is not UTF-8 fails naming the file, not the codec."""
+    try:
+        return path.read_text()
+    except UnicodeDecodeError as error:
+        raise AgentBoxError(f"{path} is not UTF-8 text — fix or remove the file") from error
+
+
 def load_config_file(config_home: Path) -> dict[str, str]:
     """Parse flat 'key: value' lines (comments/blank lines skipped); missing file → {}."""
     settings: dict[str, str] = {}
     path = config_home / "config.yaml"
     if not path.exists():
         return settings
-    for line in path.read_text().splitlines():
+    for line in read_text(path).splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
@@ -110,6 +120,13 @@ def load_config_file(config_home: Path) -> dict[str, str]:
     return settings
 
 
+def write_text_atomic(path: Path, content: str) -> None:
+    """Replace path's content in one step: a crash mid-write leaves the old file."""
+    temp = path.with_name(f".{path.name}.tmp")
+    temp.write_text(content)
+    os.replace(temp, path)
+
+
 def write_config_file(config_home: Path, settings: dict[str, str]) -> None:
     content = "".join(f"{key}: {value}\n" for key, value in settings.items())
-    (config_home / "config.yaml").write_text(content)
+    write_text_atomic(config_home / "config.yaml", content)

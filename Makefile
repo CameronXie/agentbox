@@ -42,11 +42,12 @@ uninstall:
 setup:
 	uv sync
 
-## lint: Syntax-check the shim + ruff on package and tests
+## lint: Syntax-check the shim, then ruff (package + tests) and strict mypy (package)
 .PHONY: lint
 lint:
 	python3 -m py_compile cli/agentbox
 	uv run ruff check agentbox tests
+	uv run mypy
 
 ## test-unit: Run pytest unit tests with coverage report
 .PHONY: test-unit

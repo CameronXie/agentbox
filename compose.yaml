@@ -3,7 +3,7 @@ services:
     build:
       context: .
       args:
-        OPENCODE_VERSION: ${OPENCODE_VERSION:-latest}
+        OPENCODE_VERSION: ${OPENCODE_VERSION:-2.2.7}
     image: ${AGENTBOX_IMAGE:-agentbox:latest}
     hostname: agentbox
     init: true

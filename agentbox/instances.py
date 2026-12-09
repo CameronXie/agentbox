@@ -1,17 +1,16 @@
 """InstanceStore: persistence for InstanceSpec — markers, .env, override.
 
-The marker files (`projects`, `dev`, `offline`, `image`) are this module's
-private storage format; read()/write() are the only door. The override is
-regenerated inside write() so spec and override can never disagree.
-(Consolidation into one manifest file remains a roadmap option — it would
-change nothing above this module.)
+The marker files (`projects`, `dev`, `offline`, `strict`, `image`, `port`) are
+this module's private storage format; read()/write() are the only door. The
+override is regenerated inside write() so spec and override can never
+disagree.
 """
 
 import shutil
 from pathlib import Path
 
 from agentbox.compose import override_yaml
-from agentbox.config import Paths
+from agentbox.config import Paths, read_text
 from agentbox.spec import BASE_IMAGE, OVERRIDE_FILE, InstanceSpec
 
 
@@ -35,6 +34,7 @@ class InstanceStore:
             targets={},
             dev=self._marker(instance, "dev"),
             offline=self._marker(instance, "offline"),
+            strict=self._marker(instance, "strict"),
             image=self._image(instance),
             port=self._port(instance),
         )
@@ -47,8 +47,8 @@ class InstanceStore:
 
         The image marker is dropped when it equals the base tag so absent
         always means base. data/ is world-writable because the box's dev
-        user (uid 1000) is never the same uid as whoever runs agentbox on
-        the host — the mount must be writable by both.
+        user (uid 1001) need not match the uid that runs agentbox on the
+        host — the mount must be writable by both.
         """
         root = self.root(spec.instance)
         data = root / "data"
@@ -58,7 +58,7 @@ class InstanceStore:
         env_file.touch(exist_ok=True)
         env_file.chmod(0o600)
         (root / "projects").write_text("\n".join(spec.projects) + "\n")
-        for marker, present in (("dev", spec.dev), ("offline", spec.offline)):
+        for marker, present in (("dev", spec.dev), ("offline", spec.offline), ("strict", spec.strict)):
             path = root / marker
             if present:
                 path.touch(exist_ok=True)
@@ -84,7 +84,7 @@ class InstanceStore:
         meta = self.root(instance) / "projects"
         if not meta.exists():
             return []
-        return [line for line in meta.read_text().splitlines() if line.strip()]
+        return [line for line in read_text(meta).splitlines() if line.strip()]
 
     def _marker(self, instance: str, name: str) -> bool:
         return (self.root(instance) / name).exists()
@@ -93,11 +93,11 @@ class InstanceStore:
         marker = self.root(instance) / "image"
         if not marker.exists():
             return None
-        return marker.read_text().strip() or None
+        return read_text(marker).strip() or None
 
     def _port(self, instance: str) -> int | None:
         marker = self.root(instance) / "port"
         if not marker.exists():
             return None
-        text = marker.read_text().strip()
+        text = read_text(marker).strip()
         return int(text) if text.isdigit() else None

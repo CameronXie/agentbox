@@ -3,6 +3,22 @@ set -euo pipefail
 
 mode="${AGENTBOX_MODE:-task}"
 root="${AGENTBOX_WORK_ROOT:-/work}"
+floor="${AGENTBOX_FLOOR_FILE:-/etc/opencode/opencode.json}"
+
+# validate before any work: an unknown mode must not cost a clone
+case "$mode" in
+  task|serve|shell) ;;
+  *)
+    echo "agentbox: unknown AGENTBOX_MODE '$mode' (expected task, serve or shell)" >&2
+    exit 1
+    ;;
+esac
+# nobody reads a warning in an unattended run: no deny floor, no start.
+# Whitespace alone is no floor.
+if [ ! -f "$floor" ] || ! grep -q '[^[:space:]]' "$floor"; then
+  echo "agentbox: deny floor missing or empty at $floor — refusing to run unattended" >&2
+  exit 1
+fi
 
 if [ -n "${AGENTBOX_PROJECT_URL:-}" ]; then
   name="${AGENTBOX_PROJECT_NAME:-$(basename "${AGENTBOX_PROJECT_URL%.git}")}"
@@ -30,9 +46,5 @@ case "$mode" in
     ;;
   shell)
     exec bash -l
-    ;;
-  *)
-    echo "agentbox: unknown AGENTBOX_MODE '$mode' (expected task, serve or shell)" >&2
-    exit 1
     ;;
 esac

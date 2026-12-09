@@ -6,6 +6,7 @@ from agentbox.commands.image import cmd_update
 from agentbox.commands.instance import cmd_ls, cmd_up
 from agentbox.commands.project import cmd_add, cmd_rm
 from agentbox.errors import AgentBoxError
+from agentbox.harness import opencode
 
 
 def test_add_and_ls_projects(app, tmp_path, capsys):
@@ -39,7 +40,7 @@ def test_up_writes_files_and_invokes_compose(app, tmp_path):
     env_mode = (app.paths.instances / "a" / ".env").stat().st_mode & 0o777
     assert env_mode == 0o600
     # session data and artifacts must be writable by the box's dev user
-    # (uid 1000), which never matches the host uid that created them
+    # (uid 1001), which need not match the host uid that created them
     assert (app.paths.instances / "a" / "data").stat().st_mode & 0o777 == 0o777
     assert app.paths.artifacts.stat().st_mode & 0o777 == 0o777
     root = app.paths.instances / "a"
@@ -72,6 +73,99 @@ def test_up_missing_path_hint(app, tmp_path):
     project.rmdir()
     with pytest.raises(AgentBoxError, match="path no longer exists"):
         cmd_up(app, up_ns())
+
+
+def test_up_port_binds_loopback_only(app, tmp_path):
+    add_project(app, tmp_path)
+    assert cmd_up(app, up_ns(port=8080)) == 0
+    override = (app.paths.instances / "a" / "compose.override.yaml").read_text()
+    assert '"127.0.0.1:8080:49374"' in override
+
+
+@pytest.mark.parametrize("port", [-1, 65536])
+def test_up_rejects_port_out_of_range(app, tmp_path, port):
+    add_project(app, tmp_path)
+    with pytest.raises(AgentBoxError, match="1-65535"):
+        cmd_up(app, up_ns(port=port))
+    assert not app.instances.exists("a")
+
+
+def test_up_strict_refuses_image_that_fails_policy(app, tmp_path):
+    add_project(app, tmp_path)
+    app.docker.existing_images.add("mybox")
+    app.docker.policy_content = None
+    with pytest.raises(AgentBoxError, match="strict mode"):
+        cmd_up(app, up_ns(image="mybox", strict=True))
+    assert app.docker.last("up") is None
+
+
+def test_up_strict_refuses_an_image_that_could_not_be_probed(app, tmp_path):
+    """A probe that could not run is never a clean result (verify_image_policy's contract)."""
+    add_project(app, tmp_path)
+    matching_image(app)
+    app.docker.agent_writable = lambda image, protected, parents: None
+    with pytest.raises(AgentBoxError, match="could not be probed"):
+        cmd_up(app, up_ns(image="mybox", strict=True))
+    assert app.docker.last("up") is None
+
+
+def test_up_refused_by_strict_leaves_the_recorded_spec_untouched(app, tmp_path):
+    """A refused start records nothing: the spec still describes the box that runs."""
+    add_project(app, tmp_path)
+    cmd_up(app, up_ns())
+    app.docker.existing_images.add("mybox")
+    app.docker.policy_content = None
+    with pytest.raises(AgentBoxError, match="strict mode"):
+        cmd_up(app, up_ns(image="mybox", strict=True))
+    spec = app.instances.read("a")
+    assert spec.image is None and spec.strict is False
+    assert not (app.paths.instances / "a" / "image").exists()
+
+
+def test_up_strict_starts_image_that_meets_policy(app, tmp_path):
+    add_project(app, tmp_path)
+    matching_image(app)
+    assert cmd_up(app, up_ns(image="mybox", strict=True)) == 0
+
+
+def test_up_strict_is_recorded_and_cleared_by_flag(app, tmp_path):
+    add_project(app, tmp_path)
+    cmd_up(app, up_ns(strict=True))
+    cmd_up(app, up_ns())
+    assert (app.paths.instances / "a" / "strict").exists()
+    cmd_up(app, up_ns(strict=False))
+    assert not (app.paths.instances / "a" / "strict").exists()
+
+
+def test_up_print_compose_for_new_instance_writes_nothing(app, tmp_path, capsys):
+    add_project(app, tmp_path)
+    assert cmd_up(app, up_ns(print_compose=True)) == 0
+    assert 'container_name: "agentbox-a"' in capsys.readouterr().out
+    assert not app.instances.exists("a")
+
+
+def test_up_print_compose_leaves_recorded_spec_untouched(app, tmp_path, capsys):
+    """A preview is a preview: it must not re-point an existing instance."""
+    add_project(app, tmp_path)
+    cmd_up(app, up_ns(dev=True))
+    capsys.readouterr()
+    assert cmd_up(app, up_ns(dev=False, image="mybox", port=8080, print_compose=True)) == 0
+    assert '"127.0.0.1:8080:49374"' in capsys.readouterr().out
+    root = app.paths.instances / "a"
+    assert (root / "dev").exists()
+    assert not (root / "image").exists() and not (root / "port").exists()
+
+
+def test_update_all_keeps_box_running_when_image_cannot_be_pulled(app, tmp_path, capsys):
+    add_project(app, tmp_path)
+    app.docker.running.add("iso")
+    cmd_up(app, up_ns(name="iso", image="mybox"))
+    app.docker.pull_fails = True
+    app.docker.existing_images.discard("mybox")
+    app.docker.calls.clear()
+    assert cmd_update(app, ns(all=True)) == 0
+    assert "could not be pulled" in capsys.readouterr().out
+    assert app.docker.last("rm") is None and app.docker.last("up") is None
 
 
 @pytest.mark.parametrize(
@@ -121,15 +215,15 @@ def test_space_path_warns_and_registers(app, tmp_path, capsys):
     project = tmp_path / "with space"
     project.mkdir()
     cmd_add(app, ns(path=str(project), name="sp"))
-    out = capsys.readouterr().out
-    assert "warning: path contains spaces" in out
-    assert "registered 'sp' ->" in out
+    captured = capsys.readouterr()
+    assert "warning: path contains spaces" in captured.err
+    assert "registered 'sp' ->" in captured.out
 
 
 def test_duplicate_identical_path_warns(app, tmp_path, capsys):
     project = add_project(app, tmp_path)
     cmd_add(app, ns(path=str(project), name="alias"))
-    assert "already registered" in capsys.readouterr().out
+    assert "already registered" in capsys.readouterr().err
 
 
 def test_nested_path_warns_overlap(app, tmp_path, capsys):
@@ -140,7 +234,14 @@ def test_nested_path_warns_overlap(app, tmp_path, capsys):
     inner = outer / "inner"
     inner.mkdir()
     cmd_add(app, ns(path=str(inner), name="inner"))
-    assert "overlaps" in capsys.readouterr().out
+    assert "overlaps" in capsys.readouterr().err
+
+
+def test_add_invalid_folder_name_suggests_explicit_name(app, tmp_path):
+    project = tmp_path / "my_app"
+    project.mkdir()
+    with pytest.raises(AgentBoxError, match=r"pick one with: --name <name>"):
+        cmd_add(app, ns(path=str(project), name=None))
 
 
 def test_update_hints_without_all(app, capsys):
@@ -310,8 +411,7 @@ def test_up_warns_when_image_lacks_policy(app, tmp_path, capsys):
     app.docker.existing_images.add("mybox")
     app.docker.policy_content = None
     cmd_up(app, up_ns(image="mybox"))
-    out = capsys.readouterr().out
-    assert "deny floor is absent" in out
+    assert "deny floor is absent" in capsys.readouterr().err
 
 
 def test_up_warns_when_image_policy_differs(app, tmp_path, capsys):
@@ -322,49 +422,84 @@ def test_up_warns_when_image_policy_differs(app, tmp_path, capsys):
     floor.write_text('{"permission": {"bash": {"sudo *": "deny"}}}\n')
     app.docker.policy_content = '{"permission": {"bash": {}}}'
     cmd_up(app, up_ns(image="mybox"))
-    assert "differs from the repo policy" in capsys.readouterr().out
+    assert "differs from the repo policy" in capsys.readouterr().err
+
+
+def matching_image(app):
+    """An image whose baked configs equal the repo's policy."""
+    texts = {
+        "floor.json": '{"policies": []}\n',
+        "global.json": "{}\n",
+        "sibling.jsonc": "{}\n",
+        "AGENTS.md": "# kit\n",
+    }
+    harness = app.paths.repo / "harness/opencode"
+    harness.mkdir(parents=True, exist_ok=True)
+    for name, text in texts.items():
+        (harness / name).write_text(text)
+    app.docker.existing_images.add("mybox")
+    app.docker.policy_content = texts["floor.json"]
+    app.docker.global_content = texts["global.json"]
+    app.docker.sibling_content = texts["sibling.jsonc"]
+    app.docker.bootstrap_content = texts["AGENTS.md"]
+
+
+def matching_image_without(app, name):
+    """matching_image with one baked config removed from the image."""
+    matching_image(app)
+    copies = {
+        "floor.json": "policy_content",
+        "global.json": "global_content",
+        "sibling.jsonc": "sibling_content",
+        "AGENTS.md": "bootstrap_content",
+    }
+    setattr(app.docker, copies[name], None)
 
 
 def test_up_silent_when_policy_matches(app, tmp_path, capsys):
     add_project(app, tmp_path)
-    app.docker.existing_images.add("mybox")
-    harness = app.paths.repo / "harness/opencode"
-    harness.mkdir(parents=True)
-    (harness / "floor.json").write_text('{"permission": {"bash": {"sudo *": "deny"}}}\n')
-    (harness / "global.json").write_text("{}\n")
-    app.docker.policy_content = (harness / "floor.json").read_text()
-    app.docker.global_content = "{}\n"
+    matching_image(app)
     cmd_up(app, up_ns(image="mybox"))
-    out = capsys.readouterr().out
-    assert "deny floor" not in out
-    assert "global config" not in out
-    assert "global defaults" not in out
+    err = capsys.readouterr().err
+    assert "deny floor" not in err
+    assert "global config" not in err
+    assert "global defaults" not in err
 
 
 def test_up_silent_without_repo_policy(app, tmp_path, capsys):
     add_project(app, tmp_path)
-    app.docker.existing_images.add("mybox")
-    app.docker.global_content = "{}\n"
+    matching_image(app)
+    (app.paths.repo / "harness/opencode/floor.json").unlink()
+    app.docker.policy_content = '{"policies": [{"action": "tool.use", "resource": "shell:sudo *", "effect": "deny"}]}'
     cmd_up(app, up_ns(image="mybox"))
-    out = capsys.readouterr().out
-    assert "deny floor" not in out
-    assert "global" not in out
+    assert capsys.readouterr().err == ""
 
 
-def test_up_silent_when_image_not_local_and_up_fails(app, tmp_path, capsys):
+def test_up_fails_when_image_cannot_be_pulled(app, tmp_path):
+    """A missing non-base image is pulled, never built: left to compose, the
+    repo's own image would come out tagged with the requested name."""
     add_project(app, tmp_path)
-    app.docker.fail_on.append("up")
-    cmd_up(app, up_ns(image="ghost-image"))
-    out = capsys.readouterr().out
-    assert "deny floor" not in out
+    app.docker.pull_fails = True
+    with pytest.raises(AgentBoxError, match="could not be pulled"):
+        cmd_up(app, up_ns(image="ghost-image"))
+    assert app.docker.pulls == ["ghost-image"]
+    assert app.docker.last("up") is None
 
 
-def test_up_verifies_policy_after_pull(app, tmp_path, capsys):
+def test_up_pulls_missing_image_then_verifies_policy(app, tmp_path, capsys):
     add_project(app, tmp_path)
     app.docker.policy_content = None
     cmd_up(app, up_ns(image="pulled-image"))
-    out = capsys.readouterr().out
-    assert "deny floor is absent" in out
+    assert app.docker.pulls == ["pulled-image"]
+    assert app.docker.env_overrides == {"AGENTBOX_IMAGE": "pulled-image"}
+    assert "deny floor is absent" in capsys.readouterr().err
+
+
+def test_up_never_pulls_or_probes_the_base_image(app, tmp_path):
+    add_project(app, tmp_path)
+    cmd_up(app, up_ns())
+    assert app.docker.pulls == []
+    assert not any("cat" in call for call in app.docker.calls)
 
 
 def test_up_warns_when_global_differs(app, tmp_path, capsys):
@@ -375,25 +510,53 @@ def test_up_warns_when_global_differs(app, tmp_path, capsys):
     (harness / "global.json").write_text('{"permission": {"bash": {"*": "ask"}}}\n')
     app.docker.global_content = '{"permission": {"bash": {"*": "allow"}}}'
     cmd_up(app, up_ns(image="mybox"))
-    assert "global config differs" in capsys.readouterr().out
+    assert "global config differs" in capsys.readouterr().err
+
+
+def test_up_warns_when_image_defaults_agent_writable(app, tmp_path, capsys):
+    add_project(app, tmp_path)
+    app.docker.existing_images.add("mybox")
+    app.docker.global_content = "{}\n"  # present, so it is not reported as absent instead
+    app.docker.writable_paths.add(opencode.GLOBAL_PATH)
+    cmd_up(app, up_ns(image="mybox"))
+    assert f"lets the agent rewrite its own defaults: {opencode.GLOBAL_PATH}" in capsys.readouterr().err
 
 
 def test_up_silent_when_global_matches(app, tmp_path, capsys):
     add_project(app, tmp_path)
-    app.docker.existing_images.add("mybox")
-    harness = app.paths.repo / "harness/opencode"
-    harness.mkdir(parents=True)
-    (harness / "global.json").write_text('{"permission": {"bash": {"*": "ask"}}}\n')
-    app.docker.global_content = (harness / "global.json").read_text()
+    matching_image(app)
     cmd_up(app, up_ns(image="mybox"))
-    out = capsys.readouterr().out
-    assert "global config" not in out
+    assert capsys.readouterr().err == ""
 
 
-def test_up_skips_policy_probe_for_base_image(app, tmp_path):
+def test_up_strict_refuses_every_baked_config_problem(app, tmp_path):
     add_project(app, tmp_path)
-    cmd_up(app, up_ns())
-    assert not any("cat" in call for call in app.docker.calls)
+    for name in ("floor.json", "global.json", "sibling.jsonc", "AGENTS.md"):
+        matching_image_without(app, name)
+        app.docker.calls.clear()
+        with pytest.raises(AgentBoxError, match="strict mode"):
+            cmd_up(app, up_ns(image="mybox", strict=True))
+        assert app.docker.last("up") is None
+
+
+def test_up_warns_when_the_sibling_config_slot_is_open(app, tmp_path, capsys):
+    """Without the placeholder, the agent could add a global config beside the shipped one."""
+    add_project(app, tmp_path)
+    matching_image(app)
+    app.docker.sibling_content = None
+    cmd_up(app, up_ns(image="mybox"))
+    assert "the agent can add a global config of its own beside it" in capsys.readouterr().err
+
+
+def test_up_warns_when_a_directory_on_the_way_is_handed_back(app, tmp_path, capsys):
+    """Nothing in the kit is writable there, yet its parent can be moved aside: strict refuses it."""
+    add_project(app, tmp_path)
+    matching_image(app)
+    app.docker.writable_paths.add(opencode.SEALED_DIRS[1])
+    cmd_up(app, up_ns(image="mybox"))
+    assert f"lets the agent rewrite its own defaults: {opencode.SEALED_DIRS[1]}" in capsys.readouterr().err
+    with pytest.raises(AgentBoxError, match="strict mode"):
+        cmd_up(app, up_ns(image="mybox", strict=True))
 
 
 def test_update_all_probes_derived_image(app, tmp_path, capsys):
@@ -402,14 +565,14 @@ def test_update_all_probes_derived_image(app, tmp_path, capsys):
     cmd_up(app, up_ns(name="iso", image="mybox"))
     app.docker.policy_content = None
     cmd_update(app, ns(all=True))
-    assert "deny floor is absent" in capsys.readouterr().out
+    assert "deny floor is absent" in capsys.readouterr().err
 
 
 def test_up_port_publishes_and_records(app, tmp_path):
     add_project(app, tmp_path)
     assert cmd_up(app, up_ns(port=8080)) == 0
     override = (app.paths.instances / "a" / "compose.override.yaml").read_text()
-    assert '"8080:49374"' in override
+    assert '"127.0.0.1:8080:49374"' in override
     assert "opencode serve" in override
     assert (app.paths.instances / "a" / "port").read_text().strip() == "8080"
 
@@ -419,7 +582,7 @@ def test_up_resume_keeps_recorded_port(app, tmp_path):
     cmd_up(app, up_ns(port=8080))
     cmd_up(app, up_ns())
     assert (app.paths.instances / "a" / "port").read_text().strip() == "8080"
-    assert '"8080:49374"' in (app.paths.instances / "a" / "compose.override.yaml").read_text()
+    assert '"127.0.0.1:8080:49374"' in (app.paths.instances / "a" / "compose.override.yaml").read_text()
 
 
 def test_up_port_zero_unpublishes_on_resume(app, tmp_path):
@@ -467,7 +630,7 @@ def test_up_warns_on_port_conflict_with_other_instance(app, tmp_path, capsys):
     cmd_up(app, up_ns(projects=["a"], port=8080))
     capsys.readouterr()
     cmd_up(app, up_ns(projects=["b"], port=8080))
-    assert "port 8080 is also recorded by instance 'a'" in capsys.readouterr().out
+    assert "port 8080 is also recorded by instance 'a'" in capsys.readouterr().err
 
 
 def test_up_no_port_warning_for_same_instance_resume(app, tmp_path, capsys):
@@ -475,7 +638,7 @@ def test_up_no_port_warning_for_same_instance_resume(app, tmp_path, capsys):
     cmd_up(app, up_ns(port=8080))
     capsys.readouterr()
     cmd_up(app, up_ns(port=8080))
-    assert "also recorded" not in capsys.readouterr().out
+    assert "also recorded" not in capsys.readouterr().err
 
 
 def test_up_warns_when_reusing_name_with_different_projects(app, tmp_path, capsys):
@@ -484,8 +647,7 @@ def test_up_warns_when_reusing_name_with_different_projects(app, tmp_path, capsy
     cmd_up(app, up_ns(projects=["a", "b"], name="combo"))
     capsys.readouterr()
     cmd_up(app, up_ns(projects=["a"], name="combo"))
-    out = capsys.readouterr().out
-    assert "instance 'combo' already exists with projects: a, b" in out
+    assert "instance 'combo' already exists with projects: a, b" in capsys.readouterr().err
 
 
 def test_up_silent_when_resuming_same_projects(app, tmp_path, capsys):
@@ -493,11 +655,35 @@ def test_up_silent_when_resuming_same_projects(app, tmp_path, capsys):
     cmd_up(app, up_ns())
     capsys.readouterr()
     cmd_up(app, up_ns())
-    assert "already exists" not in capsys.readouterr().out
+    assert "already exists" not in capsys.readouterr().err
 
 
 def test_rm_warns_when_instances_still_reference_project(app, tmp_path, capsys):
     add_project(app, tmp_path, name="a")
     make_instance(app, "box", ["a"])
     cmd_rm(app, ns(name="a", artifacts=False, project=False))
-    assert "instance 'box' still references 'a'" in capsys.readouterr().out
+    assert "instance 'box' still references 'a'" in capsys.readouterr().err
+
+
+def test_rm_says_when_artifacts_are_kept(app, tmp_path, capsys):
+    add_project(app, tmp_path)
+    add_project(app, tmp_path, name="b")  # clean sweeps artifacts only while a project is registered
+    (app.paths.artifacts / "a").mkdir()
+    cmd_rm(app, ns(name="a", artifacts=False, project=False))
+    assert f"artifacts kept at {app.paths.artifacts / 'a'} — remove with: agentbox clean" in capsys.readouterr().out
+
+
+def test_rm_sends_the_last_project_elsewhere(app, tmp_path, capsys):
+    """With nothing registered clean refuses the sweep, so the hint must not promise it."""
+    add_project(app, tmp_path)
+    (app.paths.artifacts / "a").mkdir()
+    cmd_rm(app, ns(name="a", artifacts=False, project=False))
+    out = capsys.readouterr().out
+    assert f"artifacts kept at {app.paths.artifacts / 'a'} — delete it by hand" in out
+    assert "agentbox clean" not in out
+
+
+def test_rm_is_quiet_when_nothing_is_left_behind(app, tmp_path, capsys):
+    add_project(app, tmp_path)
+    cmd_rm(app, ns(name="a", artifacts=False, project=False))
+    assert "artifacts kept" not in capsys.readouterr().out

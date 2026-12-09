@@ -19,7 +19,8 @@ inside the box, and must stay stdlib-only.
 - `bash tests/acceptance/acceptance.sh` — dockerless acceptance (core lifecycle)
 - `bash tests/acceptance/acceptance-utilities.sh` — dockerless acceptance (utility commands)
 - `bash tests/acceptance/acceptance-docker.sh` — full docker loop (host only)
-- `uv run ruff check agentbox tests` — lint; fix style before committing
+- `uv run ruff check agentbox tests` and `uv run mypy` — lint and strict
+  type check; fix both before committing (`make lint` runs them)
 - `make up` / `make shell` — bootstrap dev container (nested docker daemon
   inside; the docker acceptance loop runs in it)
 
@@ -28,8 +29,8 @@ inside the box, and must stay stdlib-only.
 - Runtime dependencies in the `agentbox` package are **forbidden** (stdlib only);
   dev-only tooling belongs in pyproject `[dependency-groups]`
 - Python >= 3.10 — no 3.11+ syntax (ruff `target-version` enforces)
-- Every module gets a one-to-three-line docstring stating its role in the
-  layering; public and non-obvious functions get one stating the *contract*
+- Every module gets a short docstring (at most a few lines) stating its role
+  in the layering; public and non-obvious functions get one stating the *contract*
   (guarantees, None semantics, why the rule exists) — never a retelling of
   the code. Inline comments cover non-obvious invariants or workarounds
   only, explain **why**, and link the reason (issue, doc). No
@@ -44,10 +45,11 @@ inside the box, and must stay stdlib-only.
   them) → private helpers. Constants first because extend-by-data makes
   them the API surface; classes before functions because types precede
   the operations on them
-- All parameters carry type hints — including stdlib private-named types
-  when they are the real type, referenced once behind a clean alias
-  (`SubParsers = argparse._SubParsersAction` in `commands/__init__`);
-  `cls` is the one exception (type checkers infer it)
+- All parameters carry type hints, generics included — including stdlib
+  private-named types when they are the real type, referenced once behind a
+  clean alias (the string alias `SubParsers` in `commands/__init__`: its
+  runtime class is not subscriptable); `cls` is the one exception (type
+  checkers infer it). mypy in strict mode holds the line
 - Extend by adding data, not branches: a command registers in its domain
   module, an up-flag is an InstanceSpec field, a doctor check appends to
   its data-source group, a harness is a profile module
@@ -95,13 +97,15 @@ inside the box, and must stay stdlib-only.
 
 ## Test style
 
-- Unit tests (`tests/unit`): pytest, fast, hermetic — no docker, no network, no
-  real HOME; inject `Paths` built from `tmp_path` and `FakeDocker`
+- Unit tests (`tests/unit`): pytest, fast, hermetic — no docker (a test that
+  reaches the real client fails — `conftest.py`), no network, no real HOME;
+  inject `Paths` built from `tmp_path` and `FakeDocker` (`build_app(docker=…)`,
+  or `main(docker=…)` on the dispatch path)
 - Prefer table-driven tests: `@pytest.mark.parametrize` over near-duplicate test
   functions
 - Acceptance (`tests/acceptance/*.sh`) stays bash on purpose: it exercises the
   real executable as a black box (exit codes, stdin, `--` passthrough)
-- `harness/opencode/*.json` are generated outputs of `permissions.yaml`
+- `harness/opencode/floor.json` and `global.json` are generated outputs of `permissions.yaml`
   (plus `mcp/*.json`) — never hand-edit them; regenerate with
   `agentbox permissions`. Sync is enforced by `test_harness_sync.py` and
   checked by `agentbox doctor`
@@ -129,11 +133,15 @@ automatically — its python strategy rewrites pyproject and the package
   answers a question or explains how something came to be; a reason
   appears only as a brief clause when the rule is otherwise arbitrary
 - Never commit `.env` or secrets; it is gitignored — keep it that way
-- The shipped skills are one-per-SDLC-stage (`onboard`, `design`, `plan`,
-  `debug`, `verify`, `review`, `adr`, `handoff`) — skills only, no shipped
-  commands (never shadow harness built-ins): durable output goes to an
-  artifacts kind, host-side actions (releases, publishing) get no skill —
-  never add a skill without a stage
+- The shipped kit is one skill per SDLC stage (`onboard`, `design`, `plan`,
+  `implement`, `debug`, `verify`, `review`, `adr`, `handoff`) plus two
+  companions — the bootstrap `harness/opencode/AGENTS.md`, which names the
+  skill for each moment, and the read-only `reviewer` subagent in `agents/`
+  — and no shipped commands (never shadow harness built-ins): durable output
+  goes to an artifacts kind, host-side actions (releases, publishing) get
+  no skill, approval and sign-off lines are a person's to fill — never add
+  a skill without a stage, and keep the section skeleton
+  `tests/unit/test_skills.py` enforces
 - The bootstrap dev container (`docker/dev` + `docker-compose.yml`) is
   deliberately outside the product — agentbox cannot host its own development
   (the deny floor blocks docker; a bootstrap must not depend on the thing it

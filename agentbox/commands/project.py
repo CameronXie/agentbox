@@ -8,6 +8,7 @@ import shutil
 
 from agentbox.app import App
 from agentbox.commands import SubParsers, confirm, info, warn
+from agentbox.commands.instance import instance_names
 from agentbox.errors import AgentBoxError
 from agentbox.registry import Registry
 from agentbox.validation import check_name, check_path
@@ -30,7 +31,11 @@ def cmd_add(app: App, args: argparse.Namespace) -> None:
     if check_path(target):
         warn(f"path contains spaces: {target}")
     name = args.name or os.path.basename(target)
-    check_name(name, "project")
+    try:
+        check_name(name, "project")
+    except AgentBoxError as error:
+        # the folder name is only a default: say how to pick a valid one
+        raise AgentBoxError(f"{error} — pick one with: --name <name>") from None
     if app.registry.get(name) is not None:
         raise AgentBoxError(f"project '{name}' is already registered")
     warn_nesting(app.registry, target)
@@ -50,30 +55,66 @@ def cmd_rm(app: App, args: argparse.Namespace) -> None:
     if not is_project:
         raise AgentBoxError(f"unknown project '{name}'")
     app.registry.delete(name)
-    for entry in sorted(app.paths.instances.iterdir()):
-        if entry.is_dir() and name in app.instances.read(entry.name).projects:
-            warn(f"instance '{entry.name}' still references '{name}' — its next 'up' fails until it is re-added")
-    if args.artifacts:
-        artifacts = app.paths.artifacts / name
-        if artifacts.is_dir() and confirm(f"Delete artifacts at {artifacts}? [y/N] "):
-            shutil.rmtree(artifacts)
-            info(f"deleted {artifacts}")
+    for instance in instance_names(app):
+        if name in app.instances.read(instance).projects:
+            warn(f"instance '{instance}' still references '{name}' — its next 'up' fails until it is re-added")
+    artifacts = app.paths.artifacts / name
+    if args.artifacts and artifacts.is_dir() and confirm(f"Delete artifacts at {artifacts}? [y/N] "):
+        shutil.rmtree(artifacts)
+        info(f"deleted {artifacts}")
     info(f"unregistered '{name}'")
+    if artifacts.is_dir():
+        # clean sweeps artifacts only while a project is registered, so with
+        # the last one gone the hint must not send the user to a refusal
+        hint = "remove with: agentbox clean" if app.registry.entries() else "delete it by hand"
+        info(f"artifacts kept at {artifacts} — {hint}")
+
+
+def move_artifacts(app: App, old: str, new: str) -> bool:
+    """Carry a renamed project's artifacts to the new name; whether they moved.
+
+    Runs before anything else changes, so a move that fails refuses the
+    rename with the reason and nothing has changed. Left in place with a
+    warning when the new name's folder already exists: merging two folders
+    is a person's call, and `clean` will offer to delete the one left behind.
+    """
+    source, target = app.paths.artifacts / old, app.paths.artifacts / new
+    if not source.is_dir():
+        return False
+    if target.exists():
+        warn(
+            f"artifacts remain at {source} — {target} already exists; "
+            "merge them by hand, or agentbox clean will offer to delete the old folder"
+        )
+        return False
+    try:
+        shutil.move(str(source), str(target))
+    except OSError as error:
+        raise AgentBoxError(
+            f"could not move artifacts from {source} to {target} — nothing renamed ({error.strerror})"
+        ) from error
+    info(f"artifacts moved to {target}")
+    return True
 
 
 def cmd_rename(app: App, args: argparse.Namespace) -> None:
-    """Rename a registry entry in place; warn about instances and artifacts left on the old name."""
-    app.paths.ensure()
+    """Rename a registry entry in place and carry its artifacts; warn about instances on the old name."""
     target = app.registry.require(args.old)
     check_name(args.new, "project")
     if app.registry.get(args.new) is not None:
         raise AgentBoxError(f"project '{args.new}' is already registered")
-    app.registry.rename(args.old, args.new)
-    for entry in sorted(app.paths.instances.iterdir()):
-        if entry.is_dir() and args.old in app.instances.read(entry.name).projects:
-            warn(f"instance '{entry.name}' still references '{args.old}' — recreate to pick up the new name")
-    if (app.paths.artifacts / args.old).is_dir():
-        warn(f"artifacts remain at {app.paths.artifacts / args.old}")
+    for instance in instance_names(app):
+        if args.old in app.instances.read(instance).projects:
+            warn(f"instance '{instance}' still references '{args.old}' — recreate to pick up the new name")
+    moved = move_artifacts(app, args.old, args.new)
+    try:
+        app.registry.rename(args.old, args.new)
+    except OSError:
+        # the registry is the record: with it unchanged, the artifacts go
+        # back to where it says they are
+        if moved:
+            shutil.move(str(app.paths.artifacts / args.new), str(app.paths.artifacts / args.old))
+        raise
     info(f"renamed '{args.old}' -> '{args.new}' ({target})")
 
 

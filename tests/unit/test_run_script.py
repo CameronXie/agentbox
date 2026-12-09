@@ -2,6 +2,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "agentbox-run.sh"
 
@@ -26,13 +28,22 @@ def make_fake_opencode(bin_dir):
     opencode.chmod(0o755)
 
 
-def run_script(tmp_path, cwd, env_extra):
+def run_script(tmp_path, cwd, env_extra, floor="{}"):
+    """Run the entrypoint with a fake opencode on PATH.
+
+    `floor` is the content of the deny floor file the script finds; None
+    leaves the file absent, as in an image built without one.
+    """
     bin_dir = tmp_path / "bin"
     make_fake_opencode(bin_dir)
     record = tmp_path / "record.txt"
+    floor_file = tmp_path / "floor.json"
+    if floor is not None:
+        floor_file.write_text(floor)
     env = {
         **os.environ,
         "AGENTBOX_WORK_ROOT": str(tmp_path / "work"),
+        "AGENTBOX_FLOOR_FILE": str(floor_file),
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "FAKE_OPENCODE_OUT": str(record),
         **env_extra,
@@ -98,10 +109,27 @@ def test_serve_mode_binds_all_interfaces(tmp_path):
     assert record.read_text().splitlines()[1:] == ["--standalone"]
 
 
-def test_unknown_mode_fails(tmp_path):
-    result, _ = run_script(tmp_path, tmp_path, {"AGENTBOX_MODE": "bogus", "AGENTBOX_TASK": "x"})
+def test_unknown_mode_fails_before_cloning(tmp_path):
+    """Validation comes first: an unknown mode must not cost a clone."""
+    repo = tmp_path / "src-repo"
+    make_repo(repo)
+    (tmp_path / "work").mkdir()
+    result, _ = run_script(
+        tmp_path, tmp_path, {"AGENTBOX_MODE": "bogus", "AGENTBOX_TASK": "x", "AGENTBOX_PROJECT_URL": str(repo)}
+    )
     assert result.returncode == 1
     assert "unknown AGENTBOX_MODE 'bogus'" in result.stderr
+    assert not (tmp_path / "work" / "src-repo").exists()
+
+
+@pytest.mark.parametrize("mode", ["task", "serve", "shell"])
+@pytest.mark.parametrize("floor", [None, "", "\n"])
+def test_unattended_run_refuses_without_a_deny_floor(tmp_path, mode, floor):
+    """Nobody reads a warning in an unattended run: no floor, no start."""
+    result, record = run_script(tmp_path, tmp_path, {"AGENTBOX_MODE": mode, "AGENTBOX_TASK": "x"}, floor=floor)
+    assert result.returncode == 1
+    assert "deny floor missing or empty" in result.stderr
+    assert not record.exists()
 
 
 def test_without_url_runs_in_cwd(tmp_path):

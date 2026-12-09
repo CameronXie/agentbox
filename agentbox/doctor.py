@@ -24,13 +24,20 @@ REQUIRED_REPO_FILES = (
     "Dockerfile",
     "harness/opencode/floor.json",
     "harness/opencode/global.json",
+    "harness/opencode/sibling.jsonc",
+    "harness/opencode/AGENTS.md",
     "scripts/agentbox-env.sh",
     "scripts/agentbox-run.sh",
 )
 
 DOCKERFILE_REQUIRED_LINES = (
     ("floor.json /etc/opencode/opencode.json", "deny floor COPY"),
+    ("sibling.jsonc /home/dev/.config/opencode/opencode.jsonc", "sibling config COPY"),
+    ("AGENTS.md /home/dev/.config/opencode/AGENTS.md", "kit bootstrap COPY"),
     ("chown -R dev:dev /work /home/dev/.local", "dev ownership of /work and .local"),
+    ("chown root:root /home/dev /home/dev/.config", "root-owned home and config"),
+    ("chmod 1777 /home/dev /home/dev/.config", "sticky home and config"),
+    ("mkdir -p /home/dev/.config/opencode/plugins", "root-owned plugins dir"),
     ("USER dev", "non-root user"),
 )
 

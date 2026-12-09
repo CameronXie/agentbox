@@ -52,11 +52,14 @@ def test_override_dev_mounts(tmp_path):
     paths = make_paths(tmp_path)
     spec = make_spec(instance="a", projects=("a",), targets={"a": "/tmp/pa"}, dev=True)
     out = override_yaml(paths, spec)
-    assert f'"{paths.repo / "skills"}:/home/dev/.config/opencode/skills"' in out
-    assert f'"{paths.repo / "agents"}:/home/dev/.config/opencode/agents"' in out
-    assert f'"{paths.repo / "commands"}:/home/dev/.config/opencode/commands"' in out
+    assert f'"{paths.repo / "skills"}:/home/dev/.config/opencode/skills:ro"' in out
+    assert f'"{paths.repo / "agents"}:/home/dev/.config/opencode/agents:ro"' in out
+    assert f'"{paths.repo / "commands"}:/home/dev/.config/opencode/commands:ro"' in out
+    bootstrap = f'"{paths.repo / "harness/opencode/AGENTS.md"}:/home/dev/.config/opencode/AGENTS.md:ro"'
+    assert bootstrap in out
     plain = override_yaml(paths, replace(spec, dev=False))
     assert "/home/dev/.config/opencode/skills" not in plain
+    assert "AGENTS.md" not in plain
 
 
 def test_override_offline_network_mode(tmp_path):
@@ -81,7 +84,10 @@ def test_mount_pairs_order_and_dev(tmp_path):
     assert pairs[1] == ("/tmp/pb", "/work/b")
     assert pairs[2] == (paths.artifacts, "/agentbox/artifacts")
     assert pairs[3] == (paths.instances / "a-b" / "data", "/home/dev/.local/share")
-    assert pairs[4:] == [(paths.repo / k, f"/home/dev/.config/opencode/{k}") for k in ("skills", "agents", "commands")]
+    assert pairs[4:] == [
+        *[(paths.repo / k, f"/home/dev/.config/opencode/{k}:ro") for k in ("skills", "agents", "commands")],
+        (paths.repo / "harness/opencode/AGENTS.md", "/home/dev/.config/opencode/AGENTS.md:ro"),
+    ]
     plain = mount_pairs(paths, make_spec())
     assert len(plain) == 4
 

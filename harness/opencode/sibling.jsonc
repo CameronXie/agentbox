@@ -1,0 +1,4 @@
+// opencode merges this file over opencode.json beside it. It ships empty and
+// root-owned on purpose: a copy the agent could write would let a box set its
+// own defaults. Extend permissions.yaml in the AgentBox clone instead.
+{}

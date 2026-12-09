@@ -11,12 +11,19 @@ from pathlib import Path
 
 from agentbox.app import App
 from agentbox.commands import SubParsers, confirm, info, warn
-from agentbox.compose import ComposeProject
+from agentbox.compose import ComposeProject, override_yaml
 from agentbox.errors import AgentBoxError, ProjectNotRegistered, ProjectPathMissing
 from agentbox.harness import opencode
 from agentbox.registry import Registry
 from agentbox.spec import BASE_IMAGE, OVERRIDE_FILE, InstanceSpec
 from agentbox.validation import check_name
+
+
+def instance_names(app: App) -> list[str]:
+    """Every instance directory name, sorted; none before the first instance."""
+    if not app.paths.instances.is_dir():
+        return []
+    return [entry.name for entry in sorted(app.paths.instances.iterdir()) if entry.is_dir()]
 
 
 def resolve_targets(registry: Registry, projects: list[str]) -> dict[str, str]:
@@ -47,16 +54,23 @@ def warn_port_conflicts(app: App, instance: str, port: int | None) -> None:
     """
     if not port:
         return
-    for entry in sorted(app.paths.instances.iterdir()):
-        if entry.is_dir() and entry.name != instance and app.instances.read(entry.name).port == port:
-            warn(f"port {port} is also recorded by instance '{entry.name}' — only one box can bind it at a time")
+    for name in instance_names(app):
+        if name != instance and app.instances.read(name).port == port:
+            warn(f"port {port} is also recorded by instance '{name}' — only one box can bind it at a time")
 
 
-def verify_image_policy(app: App, image: str) -> None:
-    """Print harness policy warnings for a non-base image (never block)."""
+def verify_image_policy(app: App, image: str, strict: bool = False) -> None:
+    """Report harness policy problems for a non-base image.
+
+    Warnings never block; a strict spec turns them into a refusal, so an
+    image that cannot be vouched for is never started.
+    """
     if image == BASE_IMAGE:
         return
-    for warning in opencode.policy_warnings(app.docker, app.paths.repo, image):
+    warnings = opencode.policy_warnings(app.docker, app.paths.repo, image)
+    if strict and warnings:
+        raise AgentBoxError("image does not meet the repo policy (strict mode):\n  " + "\n  ".join(warnings))
+    for warning in warnings:
         warn(warning)
 
 
@@ -75,34 +89,36 @@ def capture_logs(app: App, instance: str, filename: str) -> None:
     write_log(app, instance, filename, app.docker.logs_text(project))
 
 
-def start_instance(app: App, spec: InstanceSpec) -> int:
-    """compose up with floor verification before start and after any pull.
+def prepare_image(app: App, spec: InstanceSpec) -> str:
+    """Make the instance's image local and check it against policy.
 
-    Returns compose's exit code; callers own the messaging.
+    A non-base image that is missing locally is pulled, never built: left
+    to compose, the repo's own image would be built and tagged with the
+    requested name. The base image is the exception — compose builds it on
+    first use. Returns the image reference to run.
     """
     image = spec.image_ref
-    project = ComposeProject.for_instance(app.paths, spec.instance)
-    was_local = app.docker.image_exists(image)
-    verify_image_policy(app, image)
-    code = app.docker.compose_up(project, image)
-    if code == 0 and not was_local:
-        verify_image_policy(app, image)
-    return code
+    if image != BASE_IMAGE and not app.docker.image_exists(image) and app.docker.pull(image) != 0:
+        raise AgentBoxError(f"image '{image}' is not present locally and could not be pulled — build or pull it first")
+    verify_image_policy(app, image, spec.strict)
+    return image
 
 
 def plan_instance(app: App, args: argparse.Namespace) -> InstanceSpec:
     """Validate inputs and assemble the spec — no side effects, no docker.
 
     An existing instance's recorded flags are the resume defaults: unset
-    flags inherit them (--no-dev/--no-offline clear, --port 0 unpublishes),
-    so a plain `up` never silently drops --dev/--offline/--port the way it
-    never drops a recorded image.
+    flags inherit them (--no-dev/--no-offline/--port 0 clear, --no-strict
+    relaxes), so a plain `up` never silently drops --dev/--offline/--port
+    the way it never drops a recorded image.
     """
     projects = list(dict.fromkeys(args.projects))
     instance = args.name or "-".join(projects)
     check_name(instance, "instance")
     if args.image and any(char.isspace() for char in args.image):
         raise AgentBoxError(f"invalid image reference '{args.image}'")
+    if args.port is not None and not 0 <= args.port <= 65535:
+        raise AgentBoxError(f"--port must be 0 (unpublish) or 1-65535, got {args.port}")
     try:
         targets = resolve_targets(app.registry, projects)
     except ProjectNotRegistered as error:
@@ -117,6 +133,7 @@ def plan_instance(app: App, args: argparse.Namespace) -> InstanceSpec:
         )
     dev = args.dev if args.dev is not None else bool(recorded and recorded.dev)
     offline = args.offline if args.offline is not None else bool(recorded and recorded.offline)
+    strict = args.strict if args.strict is not None else bool(recorded and recorded.strict)
     port = recorded.port if recorded is not None else None
     if args.port is not None:
         port = None if args.port == 0 else args.port
@@ -129,24 +146,32 @@ def plan_instance(app: App, args: argparse.Namespace) -> InstanceSpec:
         targets=targets,
         dev=dev,
         offline=offline,
+        strict=strict,
         image=resolve_image(app, instance, args.image),
         port=port,
     )
 
 
 def cmd_up(app: App, args: argparse.Namespace) -> int | None:
-    """Plan, persist, then start — or stop at the requested plan view."""
+    """Plan, then persist and start — or stop at a requested plan view.
+
+    `--print-compose` renders the plan and writes nothing; `--dry-run`
+    records the spec exactly like a start would, then stops. A start
+    makes the image local and checks it before recording, so a refused
+    `up` leaves the recorded spec as it was.
+    """
     spec = plan_instance(app, args)
-    app.instances.write(spec)
-    override_file = app.paths.instances / spec.instance / OVERRIDE_FILE
     if args.print_compose:
-        print(override_file.read_text(), end="")
+        print(override_yaml(app.paths, spec), end="")
         return 0
     if args.dry_run:
+        app.instances.write(spec)
         info(f"dry run — instance '{spec.instance}' prepared with projects: {', '.join(spec.projects)}")
-        info(f"override at {override_file} (not started)")
+        info(f"override at {app.paths.instances / spec.instance / OVERRIDE_FILE} (not started)")
         return 0
-    code = start_instance(app, spec)
+    image = prepare_image(app, spec)
+    app.instances.write(spec)
+    code = app.docker.compose_up(ComposeProject.for_instance(app.paths, spec.instance), image)
     if code != 0:
         print("agentbox: docker compose up failed", file=sys.stderr)
         return code
@@ -186,7 +211,9 @@ def cmd_logs(app: App, args: argparse.Namespace) -> int:
         if path is None:
             info(f"no captured logs for '{instance}' yet — captured on down/destroy")
             return 0
-        print(path.read_text(), end="")
+        # a captured log is data, not a state file: bytes outside UTF-8 are
+        # shown replaced, never an error
+        print(path.read_text(encoding="utf-8", errors="replace"), end="")
         return 0
     project = ComposeProject.for_instance(app.paths, instance)
     logs_args = ["logs", *(["-f"] if args.follow else []), project.container]
@@ -208,19 +235,64 @@ def cmd_down(app: App, args: argparse.Namespace) -> int | None:
     return 0
 
 
+def remove_container(app: App, instance: str) -> None:
+    """Take the box's compose project down and remove its container; quiet
+    when nothing exists."""
+    project = ComposeProject.for_instance(app.paths, instance)
+    if app.instances.has_override(instance):
+        app.docker.compose_down_quiet(project)
+    app.docker.rm_force_quiet(project)
+
+
+def unreachable_box_warning(instance: str) -> str:
+    """The line for a box an unreachable docker kept: the fact, and the command that removes it."""
+    return (
+        f"docker is unreachable — the box of instance '{instance}' was not removed; "
+        f"if it exists: docker rm -f agentbox-{instance}"
+    )
+
+
+def remove_boxes(app: App, instances: list[str]) -> list[str] | None:
+    """Take each named instance's box down; the names the daemon still has afterwards.
+
+    None when docker is unreachable: nothing was attempted and nothing is
+    known — a stopped daemon hides its containers, so None never reads as
+    "gone". The caller decides whether to go on, and must say what it did
+    not remove.
+    """
+    if not app.docker.daemon_ok():
+        return None
+    for instance in instances:
+        remove_container(app, instance)
+    return [
+        instance
+        for instance in instances
+        if app.docker.container_exists(ComposeProject.for_instance(app.paths, instance))
+    ]
+
+
 def cmd_destroy(app: App, args: argparse.Namespace) -> None:
-    """Prompted delete of container, network and instance dir; artifacts untouched."""
+    """Prompted delete of container, network and instance dir; artifacts untouched.
+
+    Nothing is claimed without the daemon's word: a box that survives its
+    removal keeps its instance dir, and an unreachable docker is named with
+    the command that removes the box.
+    """
     instance = args.instance
     if not app.instances.exists(instance):
         raise AgentBoxError(f"unknown instance '{instance}'")
     if not args.force and not confirm(f"Delete instance '{instance}' and its data? [y/N] "):
         info("aborted — nothing deleted")
         return
-    project = ComposeProject.for_instance(app.paths, instance)
-    text = app.docker.logs_text(project)
-    if app.instances.has_override(instance):
-        app.docker.compose_down_quiet(project)
-    app.docker.rm_force_quiet(project)
+    text = app.docker.logs_text(ComposeProject.for_instance(app.paths, instance))
+    left = remove_boxes(app, [instance])
+    if left is None:
+        warn(unreachable_box_warning(instance))
+    elif left:
+        raise AgentBoxError(
+            f"could not remove agentbox-{instance} — instance not destroyed; "
+            "remove the container by hand and run destroy again"
+        )
     app.instances.destroy(instance)
     write_log(app, instance, "last.log", text)
     info(f"destroyed instance '{instance}' — artifacts untouched")
@@ -240,11 +312,7 @@ def ls_project_lines(app: App) -> list[str]:
 
 def ls_instance_lines(app: App) -> list[str]:
     """Instance table lines with header; no instances returns []."""
-    specs = [
-        (entry.name, app.instances.read(entry.name))
-        for entry in sorted(app.paths.instances.iterdir())
-        if entry.is_dir()
-    ]
+    specs = [(name, app.instances.read(name)) for name in instance_names(app)]
     if not specs:
         return []
     lines = [f"{'NAME':<20}{'PROJECTS':<24}{'IMAGE':<28}STATUS"]
@@ -267,7 +335,7 @@ def cmd_ls(app: App, args: argparse.Namespace) -> None:
 
 
 def show_lines(app: App, instance: str) -> list[str]:
-    """One instance's spec rendered as output lines (pure)."""
+    """One instance's spec and network posture rendered as output lines (pure)."""
     spec = app.instances.read(instance)
     root = app.instances.root(instance)
     project = ComposeProject.for_instance(app.paths, instance)
@@ -277,7 +345,10 @@ def show_lines(app: App, instance: str) -> list[str]:
         f"image:     {spec.image_ref}",
         f"dev:       {'yes' if spec.dev else 'no'}",
         f"offline:   {'yes' if spec.offline else 'no'}",
+        f"strict:    {'yes' if spec.strict else 'no'}",
         f"status:    {app.docker.status(project)}",
+        f"network:   {'none' if spec.offline else 'full outbound'}",
+        f"published: {f'127.0.0.1:{spec.port} -> opencode server' if spec.port else 'nothing'}",
         f"override:  {root / OVERRIDE_FILE}",
         f"data:      {root / 'data'}",
     ]
@@ -298,7 +369,7 @@ def register(sub: SubParsers) -> None:
     p.add_argument(
         "--dev",
         action=argparse.BooleanOptionalAction,
-        help="mount repo skills/agents/commands live (resumes keep the recorded value)",
+        help="mount the repo's kit (skills, agents, commands, bootstrap) live and read-only (resumes keep it)",
     )
     p.add_argument(
         "--offline",
@@ -306,9 +377,27 @@ def register(sub: SubParsers) -> None:
         help="disable container networking (resumes keep the recorded value)",
     )
     p.add_argument("--image", help="run this image instead of agentbox:latest (recorded for the instance)")
-    p.add_argument("--port", type=int, help="expose the box's opencode server on this host port (0 unpublishes)")
-    p.add_argument("--dry-run", action="store_true", help="prepare the instance but do not start it")
-    p.add_argument("--print-compose", action="store_true", help="print the generated override and exit")
+    p.add_argument(
+        "--port",
+        type=int,
+        help="expose the box's opencode server on this host port, localhost only (0 unpublishes)",
+    )
+    p.add_argument(
+        "--strict",
+        action=argparse.BooleanOptionalAction,
+        help="refuse a non-base image that fails the repo policy check instead of warning; "
+        "the base image is never checked at up (resumes keep the recorded value)",
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="record the instance exactly like a start would, but do not start it",
+    )
+    p.add_argument(
+        "--print-compose",
+        action="store_true",
+        help="print the override a start would use and exit; nothing is written",
+    )
     p.set_defaults(func=cmd_up)
 
     p = sub.add_parser("in", help="enter a running instance")

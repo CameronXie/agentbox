@@ -1,8 +1,11 @@
 ---
 name: adr
-description: Use when a decision with lasting consequences has been made or is about to be — capture the context, options, and consequences as a numbered ADR in the AgentBox artifacts area
+description: Use when a decision with lasting consequences has been made — record it as a numbered ADR
 license: MIT
+compatibility: Designed for an AgentBox instance (writes under $AGENTBOX_ARTIFACTS or the project's .agentbox/)
 ---
+
+# ADR
 
 ## Purpose
 
@@ -16,6 +19,20 @@ choice, a dependency, a trade-off the code will not explain on its own.
 
 Not while the choice is still open — the design skill explores open
 choices; this skill records closed ones. Design first, ADR after.
+
+## Rule
+
+One decision per ADR; supersede, never edit history.
+
+## Method
+
+1. State the decision as the title — a sentence, not a topic.
+2. Record the forces that were at play when it was made: constraints,
+   requirements, what made it hard.
+3. Name the options that were weighed and why this one was taken.
+4. Write what it costs as plainly as what it buys; a follow-up is a
+   consequence too.
+5. Number it after the last ADR in the directory.
 
 ## Writes
 
@@ -44,7 +61,39 @@ choices; this skill records closed ones. Design first, ADR after.
 
     < positive, negative, and follow-up effects >
 
+## Example
+
+    # 7. Expire idle sessions in the store, not in the client
+
+    Date: 2026-11-21
+    Status: accepted
+
+    ## Context
+
+    Sessions must time out after 30 idle minutes. Clients already track
+    activity for UI hints; the server trusts the token for seven days.
+
+    ## Decision
+
+    The server records each session's last activity and rejects on expiry.
+
+    ## Consequences
+
+    + Holds for every client, scripts included.
+    − One write per request, and a migration.
+    → Follow-up: a sweep for sessions that never return.
+
+## Red flags
+
+- An ADR that records a topic ("Session handling") instead of a decision
+- Context that explains the technology instead of the forces at play
+- Consequences with nothing negative — every decision costs something
+- Editing an accepted ADR to match a later change; write the one that
+  supersedes it instead
+- Numbering by guess — read the directory first
+
 ## Rules
 
-- One decision per ADR; supersede, never edit history.
 - The title states the decision, not the topic.
+- A later decision that replaces this one names it: the old Status becomes
+  `superseded by N.N`.

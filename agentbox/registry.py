@@ -5,6 +5,7 @@ never from parsing here.
 
 from pathlib import Path
 
+from agentbox.config import read_text, write_text_atomic
 from agentbox.errors import ProjectNotRegistered
 
 
@@ -18,7 +19,7 @@ class Registry:
         """All registrations as {name: path}; unparseable lines are skipped."""
         entries: dict[str, str] = {}
         if self.path.exists():
-            for line in self.path.read_text().splitlines():
+            for line in read_text(self.path).splitlines():
                 if not line.strip():
                     continue
                 name, sep, target = line.partition(": ")
@@ -54,4 +55,25 @@ class Registry:
         self._write(rewritten)
 
     def _write(self, entries: dict[str, str]) -> None:
-        self.path.write_text("".join(f"{name}: {target}\n" for name, target in entries.items()))
+        """Rewrite the file in one step: entries go out in registry order at
+        the position of the first entry line, so a rename keeps its place;
+        every line that is not an entry (comment, blank, malformed) is kept
+        verbatim rather than silently dropped.
+        """
+        old = self.entries()
+        lines: list[str] = []
+        emitted = False
+        for line in self._text().splitlines():
+            name, sep, _ = line.partition(": ")
+            if sep and name in old:
+                if not emitted:
+                    lines.extend(f"{key}: {target}\n" for key, target in entries.items())
+                    emitted = True
+            else:
+                lines.append(line + "\n")
+        if not emitted:
+            lines.extend(f"{key}: {target}\n" for key, target in entries.items())
+        write_text_atomic(self.path, "".join(lines))
+
+    def _text(self) -> str:
+        return read_text(self.path) if self.path.exists() else ""
