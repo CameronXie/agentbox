@@ -687,3 +687,40 @@ def test_rm_is_quiet_when_nothing_is_left_behind(app, tmp_path, capsys):
     add_project(app, tmp_path)
     cmd_rm(app, ns(name="a", artifacts=False, project=False))
     assert "artifacts kept" not in capsys.readouterr().out
+
+
+def test_up_warns_on_filtered_and_malformed_project_env(app, tmp_path, capsys):
+    project = add_project(app, tmp_path)
+    env_file = project / ".agentbox" / ".env"
+    env_file.parent.mkdir()
+    env_file.write_text(
+        'OPENCODE_CONFIG_CONTENT={"model":"a/b"}\nHTTP_PROXY=http://proxy\nexport OPENAI_API_KEY=sk\n'
+    )
+    capsys.readouterr()
+    assert cmd_up(app, up_ns()) == 0
+    err = capsys.readouterr().err
+    assert "skipped key(s) outside the allow list: HTTP_PROXY" in err
+    assert "ignored malformed line(s): line 3" in err
+    assert "OPENCODE_CONFIG_CONTENT" not in err
+
+
+def test_up_dry_run_warns_on_project_env_and_print_compose_stays_quiet(app, tmp_path, capsys):
+    project = add_project(app, tmp_path)
+    env_file = project / ".agentbox" / ".env"
+    env_file.parent.mkdir()
+    env_file.write_text("UNLISTED=1\n")
+    capsys.readouterr()
+    assert cmd_up(app, up_ns(print_compose=True)) == 0
+    assert capsys.readouterr().err == ""
+    assert cmd_up(app, up_ns(dry_run=True)) == 0
+    assert "skipped key(s) outside the allow list: UNLISTED" in capsys.readouterr().err
+
+
+def test_up_silent_when_project_env_has_only_allowed_keys(app, tmp_path, capsys):
+    project = add_project(app, tmp_path)
+    env_file = project / ".agentbox" / ".env"
+    env_file.parent.mkdir()
+    env_file.write_text('OPENCODE_CONFIG_CONTENT={"model":"a/b"}\nOPENAI_API_KEY=sk\n')
+    capsys.readouterr()
+    assert cmd_up(app, up_ns()) == 0
+    assert capsys.readouterr().err == ""

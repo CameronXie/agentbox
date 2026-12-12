@@ -73,21 +73,40 @@ def test_repo_dockerfile_passes_its_own_security_lines(tmp_path, capsys):
 
 
 def bake_configs(app):
-    """Make the fake base image carry the repo's own harness files, as an
-    image built from this tree would."""
+    """Make the fake base image carry the repo's own harness files and env
+    script, as an image built from this tree would."""
     harness = app.paths.repo / "harness" / "opencode"
     app.docker.existing_images.add("agentbox:latest")
     app.docker.policy_content = (harness / "floor.json").read_text()
     app.docker.global_content = (harness / "global.json").read_text()
     app.docker.sibling_content = (harness / "sibling.jsonc").read_text()
     app.docker.bootstrap_content = (harness / "AGENTS.md").read_text()
+    app.docker.env_script_content = (app.paths.repo / "scripts" / "agentbox-env.sh").read_text()
 
 
 def test_base_image_policy_checked_when_built(tmp_path, capsys):
     healthy = make_app(tmp_path)
     bake_configs(healthy)
     assert cmd_doctor(healthy, ns()) == 0
-    assert "ok   base image floor in sync" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "ok   base image floor in sync" in out
+    assert "ok   base image env script in sync" in out
+
+
+def test_base_image_env_script_drift_and_absence_fail(tmp_path, capsys):
+    stale = make_app(tmp_path)
+    bake_configs(stale)
+    stale.docker.env_script_content = "# older env script\n"
+    assert cmd_doctor(stale, ns()) == 1
+    out = capsys.readouterr().out
+    assert "fail base image env script in sync" in out
+    assert "differs from scripts/agentbox-env.sh" in out
+
+    stale.docker.env_script_content = None
+    assert cmd_doctor(stale, ns()) == 1
+    out = capsys.readouterr().out
+    assert "fail base image env script in sync" in out
+    assert "is absent" in out
 
 
 def test_base_image_global_drift_fails(tmp_path, capsys):
