@@ -16,7 +16,7 @@ from agentbox.errors import AgentBoxError, ProjectNotRegistered, ProjectPathMiss
 from agentbox.harness import opencode
 from agentbox.registry import Registry
 from agentbox.spec import BASE_IMAGE, OVERRIDE_FILE, InstanceSpec
-from agentbox.validation import check_name
+from agentbox.validation import check_name, inspect_project_env
 
 
 def instance_names(app: App) -> list[str]:
@@ -57,6 +57,26 @@ def warn_port_conflicts(app: App, instance: str, port: int | None) -> None:
     for name in instance_names(app):
         if name != instance and app.instances.read(name).port == port:
             warn(f"port {port} is also recorded by instance '{name}' — only one box can bind it at a time")
+
+
+def warn_project_env(targets: dict[str, str]) -> None:
+    """Warn when a project's .agentbox/.env has filtered keys or malformed lines.
+
+    The box's login-shell profile warns on the same entries, but `up --port`
+    runs detached and `in -- <cmd>` skips login shells, so reporting here
+    ensures filtered keys are never silently lost.
+    """
+    for target in targets.values():
+        env_file = Path(target) / ".agentbox" / ".env"
+        skipped, malformed = inspect_project_env(env_file)
+        if skipped:
+            warn(
+                f"{env_file}: skipped key(s) outside the allow list: {', '.join(skipped)} "
+                "(put other env vars in ~/.config/agentbox/env or the instance .env)"
+            )
+        if malformed:
+            lines = ", ".join(f"line {number}" for number in malformed)
+            warn(f"{env_file}: ignored malformed line(s): {lines} (expected KEY=VALUE)")
 
 
 def verify_image_policy(app: App, image: str, strict: bool = False) -> None:
@@ -166,6 +186,7 @@ def cmd_up(app: App, args: argparse.Namespace) -> int | None:
         return 0
     if args.dry_run:
         app.instances.write(spec)
+        warn_project_env(spec.targets)
         info(f"dry run — instance '{spec.instance}' prepared with projects: {', '.join(spec.projects)}")
         info(f"override at {app.paths.instances / spec.instance / OVERRIDE_FILE} (not started)")
         return 0
@@ -175,6 +196,7 @@ def cmd_up(app: App, args: argparse.Namespace) -> int | None:
     if code != 0:
         print("agentbox: docker compose up failed", file=sys.stderr)
         return code
+    warn_project_env(spec.targets)
     info(f"instance '{spec.instance}' up — enter with: agentbox in {spec.instance}")
     return 0
 

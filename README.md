@@ -184,12 +184,19 @@ shells by `/etc/profile.d/agentbox-env.sh`; a bare `.env` is NOT merged — it
 belongs to the project's own tooling). Secrets live in env files outside the
 repo — never baked into the image.
 
-Editing an env file:
-
-- **Global and instance files** are the container's environment, so a change
-  applies once `agentbox up` has recreated the box (a plain `up` is enough).
-- **The project file** is read by every new login shell, so a change applies
-  to the next `agentbox in`. In a shell that is already open, run
+- **Global and instance files** are unrestricted and form the container's own
+  environment (visible to `agentbox in`, `agentbox in -- <cmd>`, and `--port`).
+  A change applies once `agentbox up` has recreated the box (a plain `up` is
+  enough).
+- **The project file** (`<project>/.agentbox/.env`) is allow-listed to model
+  keys, API tokens, and `OPENCODE_CONFIG_CONTENT` (single-line `KEY=VALUE`;
+  matching outer quotes are stripped). Keys outside the allow list — such as
+  `OPENCODE_SERVER_PASSWORD`, `HTTP_PROXY`, `PATH`, or `BASH_ENV` — and
+  malformed lines are skipped and named in a warning at `agentbox up` and when
+  a login shell starts; put other variables in the global or instance env file.
+- **Login shells vs `-- <cmd>`**: the project file is read by every new login
+  shell (`agentbox in <n>` and `up --port`), whereas `agentbox in <n> -- <cmd>`
+  execs `<cmd>` directly without a login shell. In an already-open shell, run
   `source /etc/profile.d/agentbox-env.sh` to refresh it — a true refresh: a
   key removed from the file is unset again, and a key of yours that a project
   overrode returns once the override is gone.
@@ -284,6 +291,7 @@ means and how to fix it:
 | `dockerfile security lines`       | The `Dockerfile` lost a security line — the floor, bootstrap or sibling-config copy, the `dev` ownership, the root-owned home, config or plugins dir, the sticky bit, or `USER dev` | Restore them                                                                                  |
 | `permissions <-> harness in sync` | `harness/opencode/*.json` differ from `permissions.yaml`                                 | `agentbox permissions`                                                                        |
 | `base image floor in sync`        | The built image disagrees with the repo policy, lets the agent write or move aside its own defaults, leaves the sibling-config or plugins slot open, or could not be probed | `agentbox update`, then `up` again; an image without `sh` or `mv` cannot be probed, give it one      |
+| `base image env script in sync`   | `/etc/profile.d/agentbox-env.sh` in the built image is missing or differs from `scripts/agentbox-env.sh` | `agentbox update`, then `up` again                                                            |
 | `registry parseable`              | A line of `projects.yaml` is not `name: /abs/path`                                       | Fix the line the check names                                                                  |
 | `registered paths`                | A registered project folder no longer exists                                             | Move it back, or `agentbox rm <name>`                                                         |
 | `instance overrides`              | An instance folder lost its `projects` file or its override                              | `agentbox clean` removes half-created instances; `agentbox up <name>` regenerates an override |
@@ -311,6 +319,8 @@ Other messages you may meet:
 | `could not remove agentbox-<name> — orphaned instance dir ... kept` | A container survived `clean`; remove it by hand and run `clean` again       |
 | `docker is unreachable — the box of instance '<name>' was not removed` | `destroy` or `clean` ran without docker; if that box exists, remove it with the command it prints |
 | `docker is unreachable — image agentbox:latest was not removed` | `purge --image` ran without docker; remove the image with the command it prints |
+| `skipped key(s) outside the allow list: ...`                   | `<project>/.agentbox/.env` contains keys outside the allow list; move them to `~/.config/agentbox/env` or the instance `.env` |
+| `ignored malformed line(s): ... (expected KEY=VALUE)`          | `<project>/.agentbox/.env` has lines that are not single-line `KEY=VALUE` (e.g. `export ...` or multiline JSON); fix them |
 
 ## Known limitations
 
@@ -382,14 +392,14 @@ the box defaults (the baked deny floor always wins):
 | Commands       | `.opencode/commands/<name>.md`     | `/name` in the TUI; can even override built-ins                                                                                                                                                                                                                                                                                  |
 | Agents         | `.opencode/agents/<name>.md`       | `@name` subagents, `Tab` primaries; their permission rules are applied after the global ones, like any project rule                                                                                                                                                                                                              |
 | Harness config | `opencode.json`                    | models, `"mcp": {...}`, permissions — **a project rule has the last word**: it can loosen what asks as well as tighten it. Only the deny floor holds                                                                                                                                                                             |
-| Env vars       | `.agentbox/.env`                   | merged into login shells. Only model keys and API tokens are taken: names under a provider prefix (`OPENAI_`, `ANTHROPIC_`, `AWS_`, ...) or ending in `_API_KEY`, `_TOKEN`, `_SECRET`. Everything else, including `PATH` and `BASH_ENV`, is skipped and named in a warning when a login shell starts — the list lives in `scripts/agentbox-env.sh`. A bare `.env` is never merged |
+| Env vars       | `.agentbox/.env`                   | merged into login shells (single-line `KEY=VALUE`, matching outer quotes stripped). Model keys, API tokens, and `OPENCODE_CONFIG_CONTENT` are taken: `OPENCODE_CONFIG_CONTENT`, names under a provider prefix (`OPENAI_`, `ANTHROPIC_`, `AWS_`, ...), or names ending in `_API_KEY`, `_TOKEN`, `_SECRET`. Everything else, including `PATH` and `BASH_ENV`, is skipped and named in a warning at `agentbox up` and when a login shell starts — the list lives in `scripts/agentbox-env.sh`. Note that `OPENCODE_CONFIG_CONTENT` replaces (does not merge with) any value set in global/instance env. A bare `.env` is never merged |
 | Artifacts      | `.agentbox/` directory             | artifact skills write in-project instead of the host artifacts root                                                                                                                                                                                                                                                              |
 
 Opening a repository is therefore an act of trust in its config: a project
 can switch off its own prompts. For a repository you do not control, read
-its `opencode.json` and `.opencode/` directory before the first session;
-`opencode debug config` inside the box lists every project file that was
-loaded.
+its `opencode.json`, `.opencode/` directory and `.agentbox/.env` before the
+first session; `opencode debug config` inside the box lists every config
+source that was loaded.
 
 Verify inside a box: `opencode debug agents` lists loaded agents,
 `opencode mcp list` shows MCP servers, and typing `/` in the TUI lists

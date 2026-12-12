@@ -18,6 +18,8 @@ from agentbox.permissions import harness_in_sync
 from agentbox.spec import BASE_IMAGE
 from agentbox.validation import valid_name
 
+ENV_SCRIPT_PATH = "/etc/profile.d/agentbox-env.sh"
+
 REQUIRED_REPO_FILES = (
     "permissions.yaml",
     "compose.yaml",
@@ -102,11 +104,22 @@ def repo_checks(paths: Paths) -> list[Check]:
 
 
 def image_checks(docker: Docker, repo: Path) -> list[Check]:
-    """The built base image vs repo policy (only when the image exists)."""
+    """The built base image vs repo policy and env script (only when the image exists)."""
     if not (docker.available() and docker.image_exists(BASE_IMAGE)):
         return []
     warnings = opencode.policy_warnings(docker, repo, BASE_IMAGE)
-    return [Check("base image floor in sync", not warnings, "; ".join(warnings))]
+    checks = [Check("base image floor in sync", not warnings, "; ".join(warnings))]
+    repo_script = repo / "scripts" / "agentbox-env.sh"
+    if repo_script.is_file():
+        actual = docker.image_file(BASE_IMAGE, ENV_SCRIPT_PATH)
+        if actual is None:
+            detail = f"{ENV_SCRIPT_PATH} is absent"
+        elif actual.strip() != repo_script.read_text().strip():
+            detail = f"{ENV_SCRIPT_PATH} differs from scripts/agentbox-env.sh"
+        else:
+            detail = ""
+        checks.append(Check("base image env script in sync", not detail, detail))
+    return checks
 
 
 def registry_checks(paths: Paths, registry_entries: dict[str, str]) -> list[Check]:

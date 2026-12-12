@@ -194,11 +194,21 @@ git init -q -b main "$LAYER_TMP/proj"
 git -C "$LAYER_TMP/proj" add .
 git -C "$LAYER_TMP/proj" -c user.email=t@t -c user.name=t commit -qm init
 
+mkdir -p "$LAYER_TMP/proj/.agentbox"
+cat > "$LAYER_TMP/proj/.agentbox/.env" <<'ENV'
+OPENCODE_CONFIG_CONTENT='{"model":"anthropic/claude-sonnet-5-5"}'
+FILTERED_VAR=should-warn
+ENV
 t "18 project registers" "$AB" add "$LAYER_TMP/proj" --name proj
-t "18 project instance up" "$AB" up proj
+if "$AB" up proj 2>&1 | grep -qF "skipped key(s) outside the allow list: FILTERED_VAR"; then
+  ok "18 up warns on filtered project env key"; else no "18 up warns on filtered project env key"; fi
 t "18 project skill mounted" "$AB" in proj -- test -f /work/proj/.opencode/skills/proj-skill/SKILL.md
 t "18 project command mounted" "$AB" in proj -- test -f /work/proj/.opencode/commands/proj-status.md
 t "18 project config is valid json" "$AB" in proj -- jq -e . /work/proj/opencode.json
+if [ "$("$AB" in proj -- bash -lc 'printf "%s" "$OPENCODE_CONFIG_CONTENT"' 2>/dev/null)" = '{"model":"anthropic/claude-sonnet-5-5"}' ]; then
+  ok "18 project OPENCODE_CONFIG_CONTENT merged into login shell"; else no "18 project OPENCODE_CONFIG_CONTENT merged into login shell"; fi
+if "$AB" in proj -- bash -lc 'true' 2>&1 | grep -qF "skipped key(s) outside the allow list: FILTERED_VAR"; then
+  ok "18 login shell warns on filtered project env key"; else no "18 login shell warns on filtered project env key"; fi
 if "$AB" in proj -- bash -lc 'ls /home/dev/.config/opencode/skills' 2>/dev/null | grep -q adr; then
   ok "18 global skills coexist with project ones"; else no "18 global skills coexist with project ones"; fi
 "$AB" destroy proj --force >/dev/null 2>&1

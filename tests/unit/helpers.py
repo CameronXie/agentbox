@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 from agentbox.commands.project import cmd_add
 from agentbox.docker import Docker
+from agentbox.doctor import ENV_SCRIPT_PATH
 from agentbox.harness import opencode
 
 
@@ -63,6 +64,7 @@ class FakeDocker(Docker):
         self.global_content = None
         self.sibling_content = None
         self.bootstrap_content = None
+        self.env_script_content = None
         self.existing_images = set()
         self.writable_paths = set()
         self.pulls = []
@@ -124,15 +126,14 @@ class FakeDocker(Docker):
     def image_file(self, image, container_path):
         if image not in self.existing_images:
             return None
-        if container_path == opencode.FLOOR_PATH:
-            return self.policy_content
-        if container_path == opencode.GLOBAL_PATH:
-            return self.global_content
-        if container_path == opencode.SIBLING_PATH:
-            return self.sibling_content
-        if container_path == opencode.BOOTSTRAP_PATH:
-            return self.bootstrap_content
-        return None
+        files = {
+            opencode.FLOOR_PATH: self.policy_content,
+            opencode.GLOBAL_PATH: self.global_content,
+            opencode.SIBLING_PATH: self.sibling_content,
+            opencode.BOOTSTRAP_PATH: self.bootstrap_content,
+            ENV_SCRIPT_PATH: self.env_script_content,
+        }
+        return files.get(container_path)
 
     def image_exists(self, image):
         return image in self.existing_images
